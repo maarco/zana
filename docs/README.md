@@ -11,8 +11,6 @@ Start with the current public docs:
 
 ## Current Technical References
 
-- [Hook handler guide](HOOK_HANDLER_GUIDE.md)
-- [Plugin development](PLUGIN_DEVELOPMENT.md)
 - [Interactive codebase hub](../interactive-doc-site/exports/summary.md)
 
 ## Historical Planning Docs
@@ -22,6 +20,8 @@ egui, or planned systems that do not describe the current Tauri runtime.
 
 - [API reference](API.md)
 - [Architecture specification](ARCHITECTURE.md)
+- [Hook handler guide](HOOK_HANDLER_GUIDE.md)
+- [Plugin development](PLUGIN_DEVELOPMENT.md)
 - [Integration spec](INTEGRATION_SPEC.md)
 - [Completion spec](ZANA_COMPLETION_SPEC.md)
 - [Migration guide](MIGRATION.md)

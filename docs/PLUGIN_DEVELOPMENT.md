@@ -1,5 +1,7 @@
 # Zana Plugin Development Guide
 
+> Historical note: the plugin system this guide describes was removed from `src-tauri/` and the root `plugins/` folder. It is kept for context and does not describe the current runtime.
+
 This guide explains how to create plugins for Zana. All plugins are written in Rust and use wgpu for GPU rendering.
 
 ---
