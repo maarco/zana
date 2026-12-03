@@ -152,3 +152,33 @@ test('Voicebot setup retry invokes the backend without a relaunch', async () => 
   assert.deepEqual(calls, ['retry_voicebot']);
   assert.equal(context.refreshed, 1);
 });
+
+test('macOS permission recovery checks and settings actions stay wired', () => {
+  const html = fs.readFileSync(onboardingPath, 'utf8');
+
+  for (const command of [
+    'check_accessibility_permission',
+    'check_screen_recording_permission',
+    'check_automation_permission',
+    'open_accessibility_settings',
+    'open_screen_recording_settings',
+    'open_automation_settings',
+  ]) {
+    assert.match(html, new RegExp(`['"]${command}['"]`), `${command} is wired`);
+  }
+
+  assert.match(html, /Screen Recording: awaiting permission/);
+  assert.match(html, /Automation: allow on first use/);
+  assert.match(html, /openScreenRecordingSettings/);
+  assert.match(html, /openAutomationSettings/);
+});
+
+test('screenshot permission denial opens the Screen Recording settings pane', () => {
+  const voicebotPath = path.join(__dirname, '../src/voicebot.rs');
+  const source = fs.readFileSync(voicebotPath, 'utf8');
+
+  assert.match(
+    source,
+    /if !crate::onboarding::check_screen_recording\(\)\s*\{\s*crate::onboarding::open_screen_recording_settings\(\);/,
+  );
+});

@@ -1,6 +1,6 @@
 # Privacy Policy
 
-Last updated: November 21, 2026
+Last updated: December 2, 2026
 
 Zana is a local-first macOS voice assistant. Voicebot is enabled by default.
 Speech recognition and spoken replies use local models by default, but the text
@@ -63,6 +63,36 @@ keeps at most 20 MB, each terminal job log keeps at most 5 MB, and prompt histor
 keeps the 20 newest prompt backups. Transcript search reads bounded chunks off the
 agent event loop; it does not truncate the transcript.
 
+The complete macOS write inventory is:
+
+- `~/Library/Application Support/Zana/` for Zana settings, the local API key,
+  onboarding state, plugins, crash output, and legacy Whisper models.
+- `~/Library/Application Support/Zana/voicebot/` for the Voicebot files named
+  above, including `venv/`, `voices/`, `fillers/`, `prompt-history/`, `jobs/`,
+  `pycache/`, `pids`, and port/update state.
+- `~/Library/Application Support/Zana/voicebot/cache/huggingface/` and
+  `~/Library/Application Support/Zana/voicebot/cache/uv/` for app-scoped model
+  and package caches.
+- `~/Library/Application Support/app.zana/` for Tauri/WebView application data,
+  `~/Library/Caches/app.zana/` for its cache, and
+  `~/Library/Logs/app.zana/` for Rust logs.
+- Older versions downloaded models to `~/.cache/huggingface/hub/`. The first
+  Voicebot start with this version renames Zana's three exact model folders from
+  there into `~/Library/Application Support/Zana/voicebot/cache/huggingface/hub/`
+  (a move on the same disk: nothing is copied or sent). The shared
+  `~/.cache/huggingface/` and `~/Library/Caches/uv/` roots are otherwise
+  untouched; they are not Zana-owned paths.
+- macOS's temporary directory for short-lived audio request files; those files
+  are deleted after each transcription request.
+
+Preferences > Data & Privacy > Remove All Zana Data requires an explicit
+in-product confirmation, stops Voicebot, and moves only the exact app-owned
+roots to the recoverable Trash. It never deletes recursively and refuses a
+symlinked cleanup root. The shared legacy locations `~/.cache/huggingface/` and
+`~/Library/Caches/uv/` are not cleanup targets because their entries may belong
+to other applications, and Zana never removes them on its own. If a move fails
+partway, Preferences lists the locations already in the Trash.
+
 On first launch, Zana downloads Python packages, local speech models, and voice
 assets needed to run Voicebot. The app checks GitHub for release information
 soon after startup and every six hours; it asks before installing an update.
@@ -75,9 +105,13 @@ transcript. Zana does not send usage analytics or telemetry to a Zana service.
 - Accessibility: lets Voicebot paste text and send keyboard presses when you
   use its computer-control tools. It is not required for speech recognition.
 - Screen Recording: lets Voicebot capture a screenshot when you ask it to look
-  at your screen. It is not required for voice conversations.
-- Automation: macOS may ask to let Zana control System Events for keyboard
-  actions or to read the frontmost app and window title.
+  at your screen. It is not required for voice conversations. If access is
+  denied, Zana provides a Screen Recording Settings recovery path and checks
+  again after you grant access; a relaunch is not required.
+- Automation: lets Zana use Apple Events through System Events for keyboard
+  actions, pasting, frontmost-app context, and AppleScript tools you request.
+  macOS may ask on the first action. If access is denied, enable Zana under
+  System Settings > Privacy & Security > Automation.
 
 You can review or revoke these permissions in System Settings > Privacy &
 Security. If you delete local transcript or screenshot files, that does not

@@ -223,6 +223,37 @@ class MoreTextToolCallTest(unittest.TestCase):
         qwen = '<function=check_job><parameter=job>2</parameter></function>'
         self.assertEqual(parse_text_tool_calls(qwen), [("check_job", '{"job": 2}')])
 
+    def test_reads_deepseek_dsml_and_stops_after_the_block(self):
+        dsml = ('<｜DSML｜function_calls>\n<｜DSML｜invoke name="run_terminal">\n'
+                '<｜DSML｜parameter name="command" string="true">sed -n 1,5p a.html</｜DSML｜parameter>\n'
+                '<｜DSML｜parameter name="lines" string="false">5</｜DSML｜parameter>\n'
+                '</｜DSML｜invoke>\n')
+        split = ToolCallText()
+        self.assertEqual(split.feed("Reading it. " + dsml[:9]), "Reading it. ")
+        split.feed(dsml[9:])
+        self.assertFalse(split.done)
+        split.feed("</｜DSML｜function_calls>")
+        self.assertTrue(split.done)
+        self.assertEqual(parse_text_tool_calls(split.held),
+                         [("run_terminal", '{"command": "sed -n 1,5p a.html", "lines": 5}')])
+
+    def test_reads_dsml_as_deepseek_flash_sent_it(self):
+        sent = ('<｜DSML｜ calls> <｜DSML｜ invoke name="run_terminal"> <｜DSML｜ parameter name="command" '
+                'string="true">sed -n 520,640p a.html</｜DSML｜ parameter> <｜DSML｜ parameter name="say" '
+                'string="true">Here is the panel</｜DSML｜ parameter> </｜DSML｜ invoke> </｜DSML｜ calls> </function>')
+        split = ToolCallText()
+        self.assertEqual(split.feed("Reading it. " + sent), "Reading it. ")
+        self.assertTrue(split.done)
+        self.assertEqual(parse_text_tool_calls(split.held),
+                         [("run_terminal", '{"command": "sed -n 520,640p a.html", "say": "Here is the panel"}')])
+
+    def test_runaway_tool_call_text_stops_the_stream(self):
+        split = ToolCallText()
+        split.feed("<tool_call>x")
+        while not split.done:
+            split.feed("</function>\n")
+        self.assertLess(len(split.held), 21000)
+
     def test_holds_back_tool_call_text_even_when_a_marker_is_cut_off(self):
         split = ToolCallText()
         spoken = split.feed("Sure, let me look. <tool") + split.feed("_call>run_terminal<arg_key>c</arg_key>")

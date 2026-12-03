@@ -8,8 +8,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-import prompt_guidance
-from listening import Transcript
+import prompt_guidance  # noqa: E402
+from listening import Transcript  # noqa: E402
 
 
 class PromptGuidanceTest(unittest.TestCase):
@@ -320,7 +320,7 @@ class PromptGuidanceTest(unittest.TestCase):
                     for dec in node.decorator_list)
         ]
         guidance = prompt_guidance.load_app_tool_guidance(ROOT)
-        self.assertEqual(len(tools), 28)
+        self.assertEqual(len(tools), 31)
         for name in tools:
             with self.subTest(tool=name):
                 self.assertIn(f"`{name}(", guidance)

@@ -84,6 +84,77 @@ pub fn home_dir() -> PathBuf {
         .join("voicebot")
 }
 
+/// Cache roots owned by this Voicebot installation. Keeping model and uv
+/// caches below the app-owned folder prevents cleanup from guessing which
+/// entries in a shared user cache belong to Zana.
+pub fn cache_dir(home: &Path) -> PathBuf {
+    home.join("cache")
+}
+
+pub fn huggingface_cache_dir(home: &Path) -> PathBuf {
+    cache_dir(home).join("huggingface")
+}
+
+pub fn uv_cache_dir(home: &Path) -> PathBuf {
+    cache_dir(home).join("uv")
+}
+
+fn set_cache_environment(command: &mut std::process::Command, home: &Path) {
+    let cache = cache_dir(home);
+    let huggingface = huggingface_cache_dir(home);
+    let huggingface_hub = huggingface.join("hub");
+    let uv = uv_cache_dir(home);
+    command
+        .env("XDG_CACHE_HOME", &cache)
+        .env("HF_HOME", &huggingface)
+        .env("HF_HUB_CACHE", &huggingface_hub)
+        .env("UV_CACHE_DIR", &uv);
+}
+
+/// Hugging Face model folders Voicebot loads, named as the Hub stores them.
+/// Parakeet and VibeVoice come from voice_server.py; the turn detector comes
+/// from livekit-plugins-turn-detector (its HG_MODEL).
+const MODEL_FOLDERS: [&str; 3] = [
+    "models--mlx-community--parakeet-tdt-0.6b-v3",
+    "models--microsoft--VibeVoice-Realtime-0.5B",
+    "models--livekit--turn-detector",
+];
+
+/// One-time move of Voicebot's model folders from the shared Hugging Face cache
+/// into `new_hub`, so an upgrade does not download them again. Only the exact
+/// names in MODEL_FOLDERS move, and only when `new_hub` lacks them. Symlinks are
+/// never followed. Returns the folders moved. A failed move is logged, and that
+/// model downloads again.
+pub fn migrate_legacy_model_folders(legacy_hf_home: &Path, new_hub: &Path) -> Vec<String> {
+    let legacy_hub = legacy_hf_home.join("hub");
+    let mut moved = Vec::new();
+    if !is_plain_dir(legacy_hf_home) || !is_plain_dir(&legacy_hub) {
+        return moved;
+    }
+    for name in MODEL_FOLDERS {
+        let from = legacy_hub.join(name);
+        let to = new_hub.join(name);
+        if !is_plain_dir(&from) || std::fs::symlink_metadata(&to).is_ok() {
+            continue;
+        }
+        match std::fs::create_dir_all(new_hub).and_then(|()| std::fs::rename(&from, &to)) {
+            Ok(()) => {
+                log::info!("[Voicebot] moved {name} from the shared Hugging Face cache");
+                moved.push(name.to_string());
+            }
+            Err(error) => {
+                log::error!("[Voicebot] could not move {name}; it will download again: {error}")
+            }
+        }
+    }
+    moved
+}
+
+/// A real directory. A symlink is never treated as one, even when it points at one.
+fn is_plain_dir(path: &Path) -> bool {
+    std::fs::symlink_metadata(path).is_ok_and(|metadata| metadata.is_dir())
+}
+
 /// Where the agent code lives: `ZANA_VOICEBOT_DIR` for development, else the bundled resources.
 pub fn code_dir(resource_dir: Option<PathBuf>) -> PathBuf {
     std::env::var_os("ZANA_VOICEBOT_DIR")
@@ -219,6 +290,11 @@ pub fn llm_base_url(api_url: &str) -> String {
 
 /// A fresh screenshot for the agent's vision tool, scaled down to keep it cheap.
 pub fn screenshot() -> Result<PathBuf, String> {
+    if !crate::onboarding::check_screen_recording() {
+        crate::onboarding::open_screen_recording_settings();
+        return Err("Screen Recording permission is off. System Settings is open to Privacy & Security > Screen Recording; allow Zana, then retry. If it is still denied, quit and reopen Zana.".into());
+    }
+
     let path = home_dir().join("screen.jpg");
     let ok = std::process::Command::new("/usr/sbin/screencapture")
         .args(["-x", "-t", "jpg"])
@@ -227,7 +303,7 @@ pub fn screenshot() -> Result<PathBuf, String> {
         .map(|s| s.success())
         .unwrap_or(false);
     if !ok || !path.is_file() {
-        return Err("Screen capture failed; Zana may need Screen Recording permission".into());
+        return Err("Screen capture failed. Check Screen Recording permission in System Settings, then retry.".into());
     }
     let _ = std::process::Command::new("/usr/bin/sips")
         .args(["-Z", "1600"])
@@ -472,6 +548,10 @@ fn run(code: &Path) -> Result<(), String> {
     std::fs::create_dir_all(&logs).map_err(|e| e.to_string())?;
     sweep_orphans(&home);
     ensure_prompt(code).map_err(|e| format!("Could not set up {}: {e}", home.display()))?;
+    // Before bootstrap or a server can download anything, move the models already on disk.
+    if let Some(legacy) = dirs::home_dir().map(|user_home| user_home.join(".cache/huggingface")) {
+        migrate_legacy_model_folders(&legacy, &huggingface_cache_dir(&home).join("hub"));
+    }
 
     set_progress(
         "installing",
@@ -482,7 +562,10 @@ fn run(code: &Path) -> Result<(), String> {
     let livekit = find_tool("livekit-server")
         .ok_or("livekit-server is not installed (brew install livekit)")?;
     // Decided before bootstrap installs the venv; the speech-model check below uses it.
-    let pending = downloads_pending(home.join("venv/bin/python").is_file(), &hf_hub_cache());
+    let pending = downloads_pending(
+        home.join("venv/bin/python").is_file(),
+        &huggingface_cache_dir(&home).join("hub"),
+    );
     let python = bootstrap(code, &home, &logs)?;
     fetch_voices(&home)?;
 
@@ -532,6 +615,7 @@ fn run(code: &Path) -> Result<(), String> {
             .env("PYTHONUNBUFFERED", "1")
             // never write bytecode next to the code: in a signed .app that breaks the seal
             .env("PYTHONPYCACHEPREFIX", home.join("pycache"));
+        set_cache_environment(cmd, &home);
     };
     let voice_port_file = home.join("voice-server.port");
     let _ = std::fs::remove_file(&voice_port_file);
@@ -661,6 +745,10 @@ fn bootstrap_for_arch(
                     .args(args)
                     .current_dir(code)
                     .env("PATH", child_path())
+                    .env("XDG_CACHE_HOME", cache_dir(home))
+                    .env("HF_HOME", huggingface_cache_dir(home))
+                    .env("HF_HUB_CACHE", huggingface_cache_dir(home).join("hub"))
+                    .env("UV_CACHE_DIR", uv_cache_dir(home))
                     .stdout(
                         log.try_clone()
                             .map_err(|e| RetryError::Fatal(e.to_string()))?,
@@ -734,6 +822,9 @@ fn bootstrap_for_arch(
                 .current_dir(code)
                 .env("VOICEBOT_HOME", home)
                 .env("PYTHONPYCACHEPREFIX", home.join("pycache"))
+                .env("XDG_CACHE_HOME", cache_dir(home))
+                .env("HF_HOME", huggingface_cache_dir(home))
+                .env("HF_HUB_CACHE", huggingface_cache_dir(home).join("hub"))
                 .status()
                 .map_err(|e| RetryError::Transient(e.to_string()))?
                 .success();
@@ -901,20 +992,6 @@ fn check_free_space(home: &Path, operation: &str) -> Result<(), String> {
         return Err(error);
     }
     Ok(())
-}
-
-/// Hugging Face hub cache, resolved the way huggingface_hub does it.
-#[cfg(unix)]
-fn hf_hub_cache() -> PathBuf {
-    std::env::var_os("HF_HUB_CACHE")
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HF_HOME").map(|home| PathBuf::from(home).join("hub")))
-        .or_else(|| {
-            std::env::var_os("XDG_CACHE_HOME")
-                .map(|cache| PathBuf::from(cache).join("huggingface/hub"))
-        })
-        .or_else(|| dirs::home_dir().map(|home| home.join(".cache/huggingface/hub")))
-        .unwrap_or_default()
 }
 
 /// A download is pending when the venv is missing or a speech model has no cached snapshot.
@@ -1296,6 +1373,70 @@ fn speech_health_is_ok(port: u16) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn legacy_model_folders_move_once_by_exact_name() {
+        let temp = tempfile::tempdir().unwrap();
+        let legacy_hf = temp.path().join("user/.cache/huggingface");
+        let legacy_hub = legacy_hf.join("hub");
+        let new_hub = temp.path().join("home/cache/huggingface/hub");
+        let parakeet = "models--mlx-community--parakeet-tdt-0.6b-v3";
+        let turn = "models--livekit--turn-detector";
+        std::fs::create_dir_all(legacy_hub.join(parakeet).join("blobs")).unwrap();
+        std::fs::write(legacy_hub.join(parakeet).join("blobs/weights"), "model").unwrap();
+        std::fs::create_dir_all(legacy_hub.join(turn)).unwrap();
+        std::fs::create_dir_all(new_hub.join(turn)).unwrap();
+        std::fs::create_dir_all(legacy_hub.join("models--other--shared")).unwrap();
+
+        assert_eq!(
+            migrate_legacy_model_folders(&legacy_hf, &new_hub),
+            vec![parakeet]
+        );
+        assert!(new_hub.join(parakeet).join("blobs/weights").is_file());
+        assert!(!legacy_hub.join(parakeet).exists());
+        // Already in the new cache, so the old copy stays where it is.
+        assert!(legacy_hub.join(turn).is_dir());
+        // A folder outside MODEL_FOLDERS is never touched.
+        assert!(legacy_hub.join("models--other--shared").is_dir());
+        // The next start finds nothing left to move.
+        assert!(migrate_legacy_model_folders(&legacy_hf, &new_hub).is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn legacy_model_symlinks_are_never_followed() {
+        let temp = tempfile::tempdir().unwrap();
+        let outside = temp.path().join("outside");
+        let new_hub = temp.path().join("home/cache/huggingface/hub");
+        let vibevoice = "models--microsoft--VibeVoice-Realtime-0.5B";
+        let parakeet = "models--mlx-community--parakeet-tdt-0.6b-v3";
+
+        let legacy_hf = temp.path().join("user/huggingface");
+        std::fs::create_dir_all(legacy_hf.join("hub")).unwrap();
+        std::fs::create_dir_all(outside.join(vibevoice)).unwrap();
+        std::fs::write(outside.join(vibevoice).join("keep.txt"), "outside").unwrap();
+        std::os::unix::fs::symlink(
+            outside.join(vibevoice),
+            legacy_hf.join("hub").join(vibevoice),
+        )
+        .unwrap();
+        assert!(migrate_legacy_model_folders(&legacy_hf, &new_hub).is_empty());
+        assert!(outside.join(vibevoice).join("keep.txt").exists());
+        assert!(
+            std::fs::symlink_metadata(legacy_hf.join("hub").join(vibevoice))
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
+
+        // A symlinked cache root is not followed either.
+        std::fs::create_dir_all(legacy_hf.join("hub").join(parakeet)).unwrap();
+        let linked_hf = temp.path().join("linked-huggingface");
+        std::os::unix::fs::symlink(&legacy_hf, &linked_hf).unwrap();
+        assert!(migrate_legacy_model_folders(&linked_hf, &new_hub).is_empty());
+        assert!(legacy_hf.join("hub").join(parakeet).is_dir());
+        assert!(!new_hub.exists());
+    }
 
     #[cfg(unix)]
     #[test]
