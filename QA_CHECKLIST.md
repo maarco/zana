@@ -12,17 +12,12 @@
 - [ ] Onboarding screen appears on first launch
 - [ ] Microphone permission prompt appears
 - [ ] Accessibility permission prompt appears
-- [ ] Whisper model downloads successfully
 
 ### Core Functionality
-- [ ] Fn key triggers recording
 - [ ] Orb appears during recording
 - [ ] Orb responds to voice audio levels
-- [ ] Release Fn key stops recording
 - [ ] Transcription completes
 - [ ] Text pastes at cursor position
-- [ ] Double-tap Fn latches recording mode
-- [ ] Single tap stops latched recording
 
 ### System Tray
 - [ ] Tray icon appears in menu bar
@@ -38,8 +33,6 @@
 
 ### Preferences Window
 - [ ] All settings display correctly
-- [ ] Whisper model selection works
-- [ ] Language selection works
 - [ ] Toggle switches work
 - [ ] Save button closes window
 

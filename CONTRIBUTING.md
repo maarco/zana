@@ -1,8 +1,7 @@
 # Contributing to Zana
 
 Zana is a Tauri 2 desktop app with a Rust backend and vanilla HTML/CSS/JS UI.
-The active workspace member is `src-tauri`; the root `src/` tree is historical
-unless it is intentionally reactivated.
+The active workspace member is `src-tauri`; the pre-Tauri root `src/` egui tree was removed.
 
 ## Setup
 
@@ -25,7 +24,7 @@ cargo clippy -p Zana-app --manifest-path src-tauri/Cargo.toml --all-targets --al
 
 ## Privacy Rules
 
-- Local Whisper transcription must remain the first step.
+- Local speech-to-text (Parakeet) must remain the first step.
 - Do not add telemetry or uploaded audio.
 - Optional rewrite/network behavior must stay opt-in and documented in
   `PRIVACY.md`.
@@ -41,5 +40,5 @@ Keep PRs focused. Include:
 - manual macOS QA when permissions, packaging, or hotkeys are affected
 - screenshots or screen recordings for visible UI changes
 
-Do not commit generated bundles, Whisper models, certificates, local app data,
+Do not commit generated bundles, model weights, certificates, local app data,
 logs, `.DS_Store`, or secrets.

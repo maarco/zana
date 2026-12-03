@@ -1,5 +1,7 @@
 # Hook Handler Guide
 
+> Historical note: the hook system this guide describes was removed from `src-tauri/`. It is kept for context and does not describe the current runtime.
+
 ## Overview
 
 The Zana hook system provides a powerful event-driven architecture that allows plugins and system components to intercept, modify, and respond to application events. The system consists of three core components:

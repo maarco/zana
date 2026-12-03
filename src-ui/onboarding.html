@@ -23,7 +23,7 @@
       --nebula-warm: #EF4444;
       --nebula-hot: #FBBF24;
       --text-ethereal: rgba(255, 255, 255, 0.9);
-      --text-whisper: rgba(255, 255, 255, 0.4);
+      --text-muted: rgba(255, 255, 255, 0.4);
       --success-pulse: #22c55e;
       --warning-glow: #f59e0b;
     }
@@ -100,7 +100,7 @@
       font-weight: 900;
       letter-spacing: 6px;
       text-transform: uppercase;
-      color: var(--text-whisper);
+      color: var(--text-muted);
       animation: breathe 4s ease-in-out infinite;
       margin-top: 0px;
     }
@@ -127,7 +127,7 @@
       background: rgba(255, 255, 255, 0.06);
       border: 0;
       border-radius: 100px;
-      color: var(--text-whisper);
+      color: var(--text-muted);
       font-size: 13px;
       font-weight: 900;
       letter-spacing: 4px;
@@ -203,7 +203,7 @@
       font-family: 'Inter', sans-serif;
       font-size: 14px;
       font-weight: 900;
-      color: var(--text-whisper);
+      color: var(--text-muted);
       margin-top: 20px;
       letter-spacing: 1px;
       animation: hint-fade 3s ease-in-out infinite;
@@ -223,7 +223,7 @@
       border: 0;
       border-radius: 100px;
       padding: 10px 24px;
-      color: var(--text-whisper);
+      color: var(--text-muted);
       font-family: 'Inter', sans-serif;
       font-size: 11px;
       font-weight: 900;
@@ -255,7 +255,7 @@
     #phase-permission .subtitle {
       font-size: 15px;
       font-weight: 900;
-      color: var(--text-whisper);
+      color: var(--text-muted);
       text-align: center;
       max-width: 400px;
       line-height: 1.8;
@@ -400,7 +400,7 @@
       margin-top: 16px;
       background: none;
       border: none;
-      color: var(--text-whisper);
+      color: var(--text-muted);
       font-size: 12px;
       font-weight: 900;
       letter-spacing: 2px;
@@ -417,7 +417,7 @@
     .microphone-denied {
       max-width: 520px;
       margin: 18px auto;
-      color: var(--text-whisper);
+      color: var(--text-muted);
       pointer-events: auto;
     }
 
@@ -456,7 +456,7 @@
     #phase-ready .subtitle {
       font-size: 14px;
       font-weight: 900;
-      color: var(--text-whisper);
+      color: var(--text-muted);
     }
 
     .voicebot-setup-status {
@@ -566,7 +566,7 @@
     .key-action {
       font-size: 11px;
       font-weight: 900;
-      color: var(--text-whisper);
+      color: var(--text-muted);
       text-transform: uppercase;
       letter-spacing: 1px;
     }
@@ -601,7 +601,7 @@
     .restart-note {
       margin-top: 24px;
       font-size: 12px;
-      color: var(--text-whisper);
+      color: var(--text-muted);
     }
 
     /* ========================================
@@ -617,7 +617,7 @@
       border: none;
       background: rgba(255, 255, 255, 0.05);
       border-radius: 50%;
-      color: var(--text-whisper);
+      color: var(--text-muted);
       cursor: pointer;
       display: flex;
       align-items: center;
@@ -746,7 +746,7 @@
       <div class="microphone-denied hidden" id="microphone-denied">
         <div class="subtitle">Microphone access is off. Allow Zana in System Settings → Privacy &amp; Security → Microphone, then retry.</div>
         <button class="btn-permission" onclick="openMicrophoneSettings()">Open Microphone Settings</button>
-        <button class="btn-continue" onclick="retryMicrophoneAccess()">Retry microphone</button>
+        <button class="btn-continue" onclick="retryMicrophoneAccess()">Retry Microphone</button>
       </div>
       <button class="skip-voice" onclick="skipVoiceTest()">Continue without testing</button>
     </div>
@@ -795,14 +795,14 @@
         <div class="awakening">Finish setting up your Voicebot</div>
         <div class="subtitle">Choose a chat model and API key in Preferences. Your wake word is optional and can be changed there.</div>
         <div class="voicebot-setup-status" id="voicebot-setup-status" role="status" aria-live="polite">
-          <div class="setup-title" id="voicebot-setup-title">Voicebot setup</div>
+          <div class="setup-title" id="voicebot-setup-title">Voicebot Setup</div>
           <div class="setup-detail" id="voicebot-setup-detail">Checking prerequisites...</div>
           <progress id="voicebot-setup-progress" max="5" value="0" hidden></progress>
           <div class="voicebot-setup-actions">
             <code id="voicebot-install-command" hidden></code>
-            <button type="button" id="voicebot-copy-command" onclick="copyVoicebotCommand()" hidden>Copy command</button>
+            <button type="button" id="voicebot-copy-command" onclick="copyVoicebotCommand()" hidden>Copy Command</button>
             <a id="voicebot-homebrew" href="https://brew.sh" target="_blank" rel="noreferrer" hidden>Install Homebrew</a>
-            <button type="button" id="voicebot-retry" onclick="retryVoicebotSetup()" hidden>Retry Voicebot setup</button>
+            <button type="button" id="voicebot-retry" onclick="retryVoicebotSetup()" hidden>Retry Voicebot Setup</button>
           </div>
         </div>
       </div>
@@ -1271,7 +1271,7 @@
         loading: 'Loading Voicebot', ready: 'Voicebot ready',
         error: 'Voicebot setup needs attention', off: 'Voicebot is off',
       };
-      title.textContent = stageNames[status.stage] || 'Voicebot setup';
+      title.textContent = stageNames[status.stage] || 'Voicebot Setup';
       detail.textContent = status.detail || '';
       if (status.progress) {
         progress.hidden = false;
