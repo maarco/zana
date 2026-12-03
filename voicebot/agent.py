@@ -488,7 +488,11 @@ class Voicebot(Agent):
         # a step right after tool results is research going on: it sounds like it ("Hmm... checking the logs")
         after_tools = bool(chat_ctx.items) and chat_ctx.items[-1].type == "function_call_output"
         step_text = ""  # what the model itself wrote in this step, to keep the description from repeating it
-        async for chunk in Agent.default.llm_node(self, chat_ctx, shown, model_settings):
+        stream = Agent.default.llm_node(self, chat_ctx, shown, model_settings)
+        async for chunk in stream:
+            if split.done:  # the written-out calls are complete; a runaway tail would hold the reply
+                await stream.aclose()
+                break
             delta = getattr(chunk, "delta", None)
             if delta is not None and delta.content:
                 delta.content = split.feed(delta.content) or None
