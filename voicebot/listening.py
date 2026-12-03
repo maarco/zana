@@ -23,7 +23,11 @@ def clean(text: str, limit: int = 2500) -> str:
 
 
 _TOOL_NAME = re.compile(r"(?:tool_name:\s*|functions\.)([A-Za-z_][\w-]*)")
-TOOL_CALL_MARKERS = ("<|tool_call", "<tool_call", "<function=")
+TOOL_CALL_MARKERS = ("<|tool_call", "<tool_call", "<function=", "<｜DSML｜")
+# Where written-out tool calls are complete: the rest of the stream is not read (DeepSeek can loop on
+# "</function>" after its DSML block for a minute, and the reply cannot be interrupted meanwhile).
+TOOL_CALL_END = re.compile(r"</｜DSML｜\s*\w*calls>")  # function_calls, or " calls" as deepseek-flash sends it
+MAX_HELD = 20000  # characters of written-out tool calls before the stream is cut off as runaway
 
 
 def _arg_value(text: str):
@@ -50,7 +54,8 @@ def parse_text_tool_calls(text: str) -> list[tuple[str, str]]:
     <|tool_call_begin|>functions.X:0<|tool_call_argument_begin|>{...}<|tool_call_end|> (Kimi);
     <tool_call>X<arg_key>k</arg_key><arg_value>v</arg_value></tool_call> (GLM);
     <tool_call>{"name": X, "arguments": {...}}</tool_call> (Hermes, Qwen);
-    <function=X>{...} or <parameter=k>v</parameter></function> (Qwen coder)."""
+    <function=X>{...} or <parameter=k>v</parameter></function> (Qwen coder);
+    <｜DSML｜invoke name="X"><｜DSML｜parameter name="k" string="true">v</｜DSML｜parameter> (DeepSeek)."""
     calls = []
     for block in re.findall(r"<\|tool_call_begin\|>(.*?)(?:<\|tool_call_end\|>|$)", text, re.S):
         name = _TOOL_NAME.search(block)
@@ -74,6 +79,10 @@ def parse_text_tool_calls(text: str) -> list[tuple[str, str]]:
     for name, body in re.findall(r"<function=([\w.-]+)>(.*?)(?:</function>|$)", text, re.S):
         params = re.findall(r"<parameter=([\w.-]+)>(.*?)</parameter>", body, re.S)
         calls.append((name, json.dumps({k: _arg_value(v) for k, v in params}) if params else _json_after(body, 0)))
+    for name, body in re.findall(r'<｜DSML｜\s*invoke name="([\w.-]+)">(.*?)(?:</｜DSML｜\s*invoke>|$)', text, re.S):
+        params = re.findall(r'<｜DSML｜\s*parameter name="([\w.-]+)"(?: string="(\w+)")?>(.*?)</｜DSML｜\s*parameter>',
+                            body, re.S)
+        calls.append((name, json.dumps({k: v if raw == "true" else _arg_value(v) for k, raw, v in params})))
     return calls
 
 
@@ -121,6 +130,11 @@ class ToolCallText:
                 return text[:i]
             start = i + 1
         return text
+
+    @property
+    def done(self) -> bool:
+        """The written-out tool calls are complete (or runaway): stop reading the stream."""
+        return bool(TOOL_CALL_END.search(self.held)) or len(self.held) > MAX_HELD
 
     def finish(self) -> str:
         """Text held only because it might have begun a marker."""
