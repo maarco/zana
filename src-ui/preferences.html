@@ -142,6 +142,40 @@ var(--background);
       color: var(--muted-foreground);
       margin-top: 2px;
     }
+    .voicebot-setup {
+      display: grid;
+      gap: 8px;
+      padding: 10px 12px;
+      background: var(--card);
+      border-radius: var(--radius);
+      margin-bottom: 8px;
+    }
+    .voicebot-setup progress {
+      width: 100%;
+      height: 6px;
+      accent-color: var(--ok);
+    }
+    .voicebot-setup-actions {
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+    .voicebot-setup-actions code {
+      padding: 5px 7px;
+      border-radius: 4px;
+      background: var(--muted);
+      color: var(--foreground);
+      font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
+      font-size: 11px;
+      user-select: text;
+      -webkit-user-select: text;
+    }
+    .voicebot-setup-actions a {
+      color: var(--foreground);
+      font-size: 11px;
+      font-weight: 700;
+    }
     .setting-copy {
       min-width: 0;
     }
@@ -337,6 +371,7 @@ var(--background);
     .btn-secondary {
       background: var(--muted);
       color: var(--foreground);
+      white-space: nowrap;
     }
     .btn-secondary:hover {
       background: var(--accent);
@@ -401,6 +436,18 @@ var(--background);
         <div class="section-meta">Experimental</div>
       </div>
 
+      <div class="voicebot-setup" id="voicebot-setup" role="status" aria-live="polite">
+        <div class="setting-label" id="voicebot-setup-title">Voicebot setup</div>
+        <div class="setting-desc" id="voicebot-setup-detail">Checking prerequisites...</div>
+        <progress id="voicebot-setup-progress" max="5" value="0" hidden></progress>
+        <div class="voicebot-setup-actions">
+          <code id="voicebot-install-command" hidden></code>
+          <button class="btn-secondary" type="button" id="voicebot-copy-command" hidden>Copy command</button>
+          <a id="voicebot-homebrew" href="https://brew.sh" target="_blank" rel="noreferrer" hidden>Install Homebrew</a>
+          <button class="btn-secondary" type="button" id="voicebot-retry" hidden>Retry setup</button>
+        </div>
+      </div>
+
       <div class="setting-row">
         <div class="setting-copy">
           <div class="setting-label">Terminal Tool</div>
@@ -415,6 +462,22 @@ var(--background);
           <div class="setting-desc">Voicebot only answers after hearing it; everything you say is still written to its transcript. Empty means it always answers.</div>
         </div>
         <input type="text" id="voicebot-wake-word" spellcheck="false" placeholder="For example: hey voicebot">
+      </div>
+
+      <div class="provider-field">
+        <div>
+          <div class="setting-label">Transcript Retention</div>
+          <div class="setting-desc">Days of dated Voicebot transcript lines kept locally; default 30, from the next conversation</div>
+        </div>
+        <input type="number" id="voicebot-transcript-retention-days" min="1" max="3650" step="1" value="30">
+      </div>
+
+      <div class="setting-row">
+        <div class="setting-copy">
+          <div class="setting-label">Transcript</div>
+          <div class="setting-desc">Remove all local Voicebot transcript text now; new lines continue while Voicebot runs</div>
+        </div>
+        <button class="btn-secondary" type="button" id="voicebot-clear-transcript">Clear Transcript</button>
       </div>
 
       <div class="provider-field">
@@ -575,6 +638,22 @@ var(--background);
       </div>
     </div>
 
+    <div class="section" data-section="data" id="data-section">
+      <div class="section-head">
+        <div class="section-title">Data &amp; Privacy</div>
+        <div class="section-meta">Local only</div>
+      </div>
+
+      <div class="setting-row">
+        <div>
+          <div class="setting-label">Remove All Zana Data</div>
+          <div class="setting-desc">Stops Zana and moves its settings, API key, Voicebot files, models, caches, and logs to the recoverable Trash. Shared Hugging Face and uv caches are not touched.</div>
+        </div>
+        <button class="btn-secondary" type="button" id="remove-zana-data">Move to Trash</button>
+      </div>
+      <div class="setting-desc" id="zana-data-inventory" role="status">Loading Zana-owned data locations...</div>
+    </div>
+
     <div class="section" data-section="diagnostics">
       <div class="section-head">
         <div class="section-title">Diagnostics</div>
@@ -627,14 +706,52 @@ var(--background);
     // Voicebot saves on its own: its switches act at once, Save Voicebot writes the rest.
     const voicebotEl = (id) => document.getElementById(id);
     function voicebotSay(text) { voicebotEl('voicebot-status').textContent = text; }
+    function renderVoicebotStatus(status) {
+      const stageNames = {
+        installing: 'Installing', starting: 'Starting', loading: 'Loading',
+        ready: 'Ready', error: 'Setup needs attention', off: 'Off',
+      };
+      const detail = voicebotEl('voicebot-setup-detail');
+      const title = voicebotEl('voicebot-setup-title');
+      const progress = voicebotEl('voicebot-setup-progress');
+      const command = voicebotEl('voicebot-install-command');
+      const copy = voicebotEl('voicebot-copy-command');
+      const homebrew = voicebotEl('voicebot-homebrew');
+      const retry = voicebotEl('voicebot-retry');
+      title.textContent = stageNames[status.stage] || status.stage || 'Voicebot setup';
+      detail.textContent = status.detail || '';
+      if (status.progress) {
+        progress.hidden = false;
+        progress.max = status.progress.total;
+        progress.value = status.progress.current;
+      } else {
+        progress.hidden = true;
+      }
+      const installCommand = status.install_command || '';
+      command.hidden = !installCommand;
+      command.textContent = installCommand;
+      copy.hidden = !installCommand;
+      homebrew.hidden = !installCommand;
+      retry.hidden = status.stage !== 'error';
+    }
+    async function refreshVoicebotStatus() {
+      try {
+        renderVoicebotStatus(await window.__TAURI__.core.invoke('voicebot_status'));
+      } catch (e) {
+        voicebotSay(String(e));
+      }
+    }
+    let voicebotStatusPoll = null;
     async function loadVoicebot() {
       if (!/Mac/i.test(navigator.platform)) { voicebotEl('voicebot-section').hidden = true; return; }
       if (!window.__TAURI__) return;
       try {
         const cfg = await window.__TAURI__.core.invoke('get_voicebot_config');
+        renderVoicebotStatus(cfg.status);
         voicebotEl('voicebot-terminal-toggle').classList.toggle('active', cfg.terminal);
         voicebotEl('voicebot-context-command').value = cfg.context_command;
         voicebotEl('voicebot-wake-word').value = cfg.wake_word;
+        voicebotEl('voicebot-transcript-retention-days').value = cfg.transcript_retention_days;
         const voice = voicebotEl('voicebot-voice');
         voice.textContent = '';
         for (const name of ['', ...cfg.voices]) {
@@ -651,10 +768,24 @@ var(--background);
         voicebotEl('voicebot-prompt').value = cfg.prompt;
         voicebotEl('voicebot-mcp').value = cfg.mcp;
         voicebotSay(`Status: ${cfg.status.detail}`);
+        if (!voicebotStatusPoll) voicebotStatusPoll = setInterval(refreshVoicebotStatus, 1000);
       } catch (e) {
         voicebotSay(String(e));
       }
     }
+    voicebotEl('voicebot-retry')?.addEventListener('click', async () => {
+      try {
+        voicebotSay('Retrying Voicebot setup...');
+        await window.__TAURI__.core.invoke('retry_voicebot');
+        await refreshVoicebotStatus();
+      } catch (e) { voicebotSay(String(e)); }
+    });
+    voicebotEl('voicebot-copy-command')?.addEventListener('click', async () => {
+      try {
+        await navigator.clipboard.writeText(voicebotEl('voicebot-install-command').textContent);
+        voicebotSay('Copied the install command');
+      } catch (e) { voicebotSay(`Could not copy the command: ${e}`); }
+    });
     voicebotEl('voicebot-terminal-toggle')?.addEventListener('click', async (event) => {
       const enabled = event.currentTarget.classList.contains('active');
       try {
@@ -669,6 +800,19 @@ var(--background);
         loadVoicebot();
       } catch (e) { voicebotSay(String(e)); }
     });
+    voicebotEl('voicebot-clear-transcript')?.addEventListener('click', async (event) => {
+      const button = event.currentTarget;
+      const confirmed = await window.__TAURI__.dialog.confirm(
+        'Clear all Voicebot transcript text? This cannot be undone.',
+        { title: 'Clear Transcript', kind: 'warning', okLabel: 'Clear', cancelLabel: 'Cancel' });
+      if (!confirmed) return;
+      button.disabled = true;
+      try {
+        await window.__TAURI__.core.invoke('clear_voicebot_transcript');
+        voicebotSay('Transcript cleared');
+      } catch (e) { voicebotSay(String(e)); }
+      finally { button.disabled = false; }
+    });
     voicebotEl('voicebot-debug')?.addEventListener('click', () => window.__TAURI__.core.invoke('open_voicebot_debug').catch((e) => voicebotSay(String(e))));
     voicebotEl('voicebot-open-folder')?.addEventListener('click', () => window.__TAURI__.core.invoke('open_voicebot_folder').catch((e) => voicebotSay(String(e))));
     // Save Voicebot and the footer Save both write these, so an edit here is never lost.
@@ -679,6 +823,9 @@ var(--background);
       await invoke('save_voicebot_prompt', { prompt: voicebotEl('voicebot-prompt').value });
       await invoke('set_voicebot_context_command', { command: voicebotEl('voicebot-context-command').value });
       await invoke('set_voicebot_wake_word', { wakeWord: voicebotEl('voicebot-wake-word').value });
+      await invoke('set_voicebot_transcript_retention_days', {
+        days: Math.min(3650, Math.max(1, parseInt(voicebotEl('voicebot-transcript-retention-days').value, 10) || 30)),
+      });
       await invoke('set_voicebot_voice', { voice: voicebotEl('voicebot-voice').value });
       await invoke('set_voicebot_setting', { name: 'orb_design', value: voicebotEl('voicebot-orb-design').value });
       await invoke('set_voicebot_fillers', {
@@ -696,6 +843,52 @@ var(--background);
       }
     });
     loadVoicebot();
+
+    async function loadDataInventory() {
+      const status = document.getElementById('zana-data-inventory');
+      if (!window.__TAURI__) {
+        status.textContent = 'The data action is available in the installed app.';
+        return;
+      }
+      try {
+        const inventory = await window.__TAURI__.core.invoke('get_zana_data_inventory');
+        status.textContent = `Zana-owned locations: ${inventory.map((entry) => entry.label).join(', ')}.`;
+      } catch (e) {
+        status.textContent = `Could not load the data inventory: ${e}`;
+      }
+    }
+
+    document.getElementById('remove-zana-data')?.addEventListener('click', async (event) => {
+      const button = event.currentTarget;
+      if (!window.__TAURI__) {
+        document.getElementById('zana-data-inventory').textContent = 'This action only works in the installed app.';
+        return;
+      }
+      const confirmed = window.confirm(
+        'Move all Zana-owned data to the Trash? This includes the local API key, transcript, Voicebot files, models, caches, and logs. Shared Hugging Face and uv caches will not be touched. Zana will close after the move.'
+      );
+      if (!confirmed) {
+        document.getElementById('zana-data-inventory').textContent = 'Nothing moved.';
+        return;
+      }
+
+      button.disabled = true;
+      document.getElementById('zana-data-inventory').textContent = 'Stopping Zana and moving its data to the Trash...';
+      try {
+        const result = await window.__TAURI__.core.invoke('remove_all_zana_data', { confirmed: true });
+        document.getElementById('zana-data-inventory').textContent = `Moved ${result.moved.length} Zana-owned location(s) to the Trash. Zana is closing.`;
+      } catch (e) {
+        button.disabled = false;
+        // Rust returns { message, moved }; a failure before the command runs arrives as a plain string.
+        const failure = typeof e === 'string' ? { message: e, moved: [] } : e;
+        const moved = failure.moved || [];
+        document.getElementById('zana-data-inventory').textContent = moved.length
+          ? `Partly removed. Moved to Trash: ${moved.join(', ')}. Stopped on an error, and everything else is still in place. Error: ${failure.message}`
+          : `Nothing was removed: ${failure.message}`;
+      }
+    });
+
+    loadDataInventory();
 
     function markDirty() {
       setSaveStatus('Unsaved changes', 'dirty');

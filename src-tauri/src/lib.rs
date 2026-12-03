@@ -2,6 +2,7 @@
 
 #![allow(non_snake_case)]
 
+pub mod cleanup;
 pub mod commands;
 pub mod onboarding;
 pub mod state;

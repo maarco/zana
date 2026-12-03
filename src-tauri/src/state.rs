@@ -34,6 +34,14 @@ impl Default for CloudRewriteSettings {
 }
 
 /// User settings used by the live Voicebot application.
+pub const DEFAULT_VOICEBOT_TRANSCRIPT_RETENTION_DAYS: u32 = 30;
+pub const MIN_VOICEBOT_TRANSCRIPT_RETENTION_DAYS: u32 = 1;
+pub const MAX_VOICEBOT_TRANSCRIPT_RETENTION_DAYS: u32 = 3650;
+
+fn default_voicebot_transcript_retention_days() -> u32 {
+    DEFAULT_VOICEBOT_TRANSCRIPT_RETENTION_DAYS
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
@@ -59,6 +67,9 @@ pub struct Settings {
     pub voicebot_orb_design: String,
     /// Minutes Voicebot waits between mood changes of its orb.
     pub voicebot_mood_minutes: u32,
+    /// Days of Voicebot transcript retained locally; older dated lines are pruned at conversation start
+    #[serde(default = "default_voicebot_transcript_retention_days")]
+    pub voicebot_transcript_retention_days: u32,
 }
 
 impl Settings {
@@ -69,7 +80,10 @@ impl Settings {
         if path.exists() {
             match std::fs::read_to_string(&path) {
                 Ok(content) => match serde_json::from_str::<Settings>(&content) {
-                    Ok(settings) => return settings,
+                    Ok(mut settings) => {
+                        settings.normalize();
+                        return settings;
+                    }
                     Err(error) => log::warn!("Failed to parse settings: {error}"),
                 },
                 Err(error) => log::warn!("Failed to read settings: {error}"),
@@ -77,6 +91,17 @@ impl Settings {
         }
 
         Self::default()
+    }
+
+    /// Keep loaded values inside their supported ranges.
+    fn normalize(&mut self) {
+        self.voicebot_transcript_retention_days =
+            if self.voicebot_transcript_retention_days < MIN_VOICEBOT_TRANSCRIPT_RETENTION_DAYS {
+                DEFAULT_VOICEBOT_TRANSCRIPT_RETENTION_DAYS
+            } else {
+                self.voicebot_transcript_retention_days
+                    .min(MAX_VOICEBOT_TRANSCRIPT_RETENTION_DAYS)
+            };
     }
 
     /// Save settings to the local application settings file.
@@ -115,6 +140,7 @@ impl Default for Settings {
             voicebot_mic_check_minutes: 2,
             voicebot_orb_design: "original".to_string(),
             voicebot_mood_minutes: 3,
+            voicebot_transcript_retention_days: DEFAULT_VOICEBOT_TRANSCRIPT_RETENTION_DAYS,
         }
     }
 }
@@ -134,5 +160,36 @@ impl AppState {
     pub async fn save_settings(&self) -> anyhow::Result<()> {
         let settings = self.settings.read().await;
         settings.save()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        Settings, DEFAULT_VOICEBOT_TRANSCRIPT_RETENTION_DAYS,
+        MAX_VOICEBOT_TRANSCRIPT_RETENTION_DAYS,
+    };
+
+    #[test]
+    fn voicebot_transcript_retention_defaults_and_clamps() {
+        assert_eq!(
+            Settings::default().voicebot_transcript_retention_days,
+            DEFAULT_VOICEBOT_TRANSCRIPT_RETENTION_DAYS
+        );
+        let mut settings = Settings {
+            voicebot_transcript_retention_days: 0,
+            ..Default::default()
+        };
+        settings.normalize();
+        assert_eq!(
+            settings.voicebot_transcript_retention_days,
+            DEFAULT_VOICEBOT_TRANSCRIPT_RETENTION_DAYS
+        );
+        settings.voicebot_transcript_retention_days = u32::MAX;
+        settings.normalize();
+        assert_eq!(
+            settings.voicebot_transcript_retention_days,
+            MAX_VOICEBOT_TRANSCRIPT_RETENTION_DAYS
+        );
     }
 }

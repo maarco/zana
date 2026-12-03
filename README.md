@@ -24,7 +24,9 @@ See [INSTALL.md](INSTALL.md) for the current Voicebot setup.
   Terminal Tool is off by default; MCP servers can be configured separately.
 - **Local transcript**: Voicebot saves everything it hears and says in
   `~/Library/Application Support/Zana/voicebot/transcript.md`, including while a
-  configured wake word has it asleep.
+  configured wake word has it asleep. Dated lines older than the 30-day default
+  are pruned at conversation start, and Preferences > Voicebot can clear it or
+  change retention.
 - **No usage analytics**: Settings stay local; transcript text and tool data
   are sent only to the model endpoint when used for a request.
 
@@ -33,7 +35,7 @@ See [INSTALL.md](INSTALL.md) for the current Voicebot setup.
 - **macOS**: 13 Ventura or newer recommended
 - **Processor**: Apple silicon only (M-series)
 - **RAM**: 8GB minimum (16GB recommended for local speech models)
-- **Storage**: several GB for the app, Voicebot runtime, and local models
+- **Storage**: at least 10GB free for the first Voicebot setup
 
 ## Installation
 
@@ -94,6 +96,13 @@ app open while it installs its local dependencies and speech models. Then open
 See [INSTALL.md](INSTALL.md) for prerequisites, permissions, model setup, and a
 first conversation check.
 
+The onboarding permission screen also checks Screen Recording and Automation.
+Screen Recording is only needed for the Voicebot screen tool; if a screenshot
+fails, return to that screen and use its **Open Settings** action, then retry
+after allowing Zana. Automation is requested the first time Voicebot types,
+pastes, or runs an AppleScript; if it was denied, enable Zana under **System
+Settings** > **Privacy & Security** > **Automation** and retry without relaunching.
+
 ## Usage
 
 1. Launch Zana and wait for Voicebot to show **Ready**.
@@ -141,6 +150,13 @@ Zana
 Open Preferences > Voicebot > Open Folder and inspect `logs/install.log` and
 the process logs. Keep the app open while the local runtime and speech models
 finish installing.
+
+### Screen capture or AppleScript permission errors
+
+Use the onboarding **Open Settings** action for Screen Recording, or enable Zana
+under System Settings > Privacy & Security > Automation for typing, pasting, and
+AppleScript actions, then retry. If Screen Recording is still denied after you
+allow it, quit and reopen Zana.
 
 ### Voicebot cannot hear you
 

@@ -12,6 +12,7 @@ use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 use std::collections::VecDeque;
+use std::fs::OpenOptions;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -25,6 +26,18 @@ const STOCK_VOICES: [&str; 7] = [
     "en-Grace_woman",
     "en-Mike_man",
     "in-Samuel_man",
+];
+const SETUP_STEPS: u8 = 5;
+const RETRY_DELAYS_SECS: [u64; 6] = [1, 2, 4, 8, 15, 30];
+#[cfg(unix)]
+const GIB: u64 = 1024 * 1024 * 1024;
+#[cfg(unix)]
+const REQUIRED_FREE_SPACE_BYTES: u64 = 10 * GIB;
+// Hugging Face ids, the defaults from voice_server.py. ponytail: env overrides of these ids are not read here.
+#[cfg(unix)]
+const SPEECH_MODELS: [&str; 2] = [
+    "microsoft/VibeVoice-Realtime-0.5B",
+    "mlx-community/parakeet-tdt-0.6b-v3",
 ];
 #[cfg(unix)]
 const APPLE_SILICON_ARCH: &str = "aarch64";
@@ -43,10 +56,11 @@ fn require_apple_silicon(arch: &str) -> Result<(), &'static str> {
 /// Files the bundle ships (tauri.conf.json bundle.resources maps the same list).
 /// tool_guidance.md is app-owned; Python reads it from this code directory and
 /// never copies it into the user's editable system_prompt.md.
-pub const CODE_FILES: [&str; 17] = [
+pub const CODE_FILES: [&str; 18] = [
     "agent.py",
     "voice_server.py",
     "generation_health.py",
+    "startup_retry.py",
     "port_reporting.py",
     "speech.py",
     "listening.py",
@@ -69,6 +83,77 @@ pub fn home_dir() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("."))
         .join("Zana")
         .join("voicebot")
+}
+
+/// Cache roots owned by this Voicebot installation. Keeping model and uv
+/// caches below the app-owned folder prevents cleanup from guessing which
+/// entries in a shared user cache belong to Zana.
+pub fn cache_dir(home: &Path) -> PathBuf {
+    home.join("cache")
+}
+
+pub fn huggingface_cache_dir(home: &Path) -> PathBuf {
+    cache_dir(home).join("huggingface")
+}
+
+pub fn uv_cache_dir(home: &Path) -> PathBuf {
+    cache_dir(home).join("uv")
+}
+
+fn set_cache_environment(command: &mut std::process::Command, home: &Path) {
+    let cache = cache_dir(home);
+    let huggingface = huggingface_cache_dir(home);
+    let huggingface_hub = huggingface.join("hub");
+    let uv = uv_cache_dir(home);
+    command
+        .env("XDG_CACHE_HOME", &cache)
+        .env("HF_HOME", &huggingface)
+        .env("HF_HUB_CACHE", &huggingface_hub)
+        .env("UV_CACHE_DIR", &uv);
+}
+
+/// Hugging Face model folders Voicebot loads, named as the Hub stores them.
+/// Parakeet and VibeVoice come from voice_server.py; the turn detector comes
+/// from livekit-plugins-turn-detector (its HG_MODEL).
+const MODEL_FOLDERS: [&str; 3] = [
+    "models--mlx-community--parakeet-tdt-0.6b-v3",
+    "models--microsoft--VibeVoice-Realtime-0.5B",
+    "models--livekit--turn-detector",
+];
+
+/// One-time move of Voicebot's model folders from the shared Hugging Face cache
+/// into `new_hub`, so an upgrade does not download them again. Only the exact
+/// names in MODEL_FOLDERS move, and only when `new_hub` lacks them. Symlinks are
+/// never followed. Returns the folders moved. A failed move is logged, and that
+/// model downloads again.
+pub fn migrate_legacy_model_folders(legacy_hf_home: &Path, new_hub: &Path) -> Vec<String> {
+    let legacy_hub = legacy_hf_home.join("hub");
+    let mut moved = Vec::new();
+    if !is_plain_dir(legacy_hf_home) || !is_plain_dir(&legacy_hub) {
+        return moved;
+    }
+    for name in MODEL_FOLDERS {
+        let from = legacy_hub.join(name);
+        let to = new_hub.join(name);
+        if !is_plain_dir(&from) || std::fs::symlink_metadata(&to).is_ok() {
+            continue;
+        }
+        match std::fs::create_dir_all(new_hub).and_then(|()| std::fs::rename(&from, &to)) {
+            Ok(()) => {
+                log::info!("[Voicebot] moved {name} from the shared Hugging Face cache");
+                moved.push(name.to_string());
+            }
+            Err(error) => {
+                log::error!("[Voicebot] could not move {name}; it will download again: {error}")
+            }
+        }
+    }
+    moved
+}
+
+/// A real directory. A symlink is never treated as one, even when it points at one.
+fn is_plain_dir(path: &Path) -> bool {
+    std::fs::symlink_metadata(path).is_ok_and(|metadata| metadata.is_dir())
 }
 
 /// Where the agent code lives: `ZANA_VOICEBOT_DIR` for development, else the bundled resources.
@@ -123,6 +208,10 @@ pub fn write_agent_config(settings: &crate::state::Settings) -> std::io::Result<
     );
     config.insert("voice".into(), settings.voicebot_voice.trim().into());
     config.insert("mood_minutes".into(), settings.voicebot_mood_minutes.into());
+    config.insert(
+        "transcript_retention_days".into(),
+        settings.voicebot_transcript_retention_days.into(),
+    );
     config.insert(
         "fillers".into(),
         serde_json::json!({
@@ -204,9 +293,27 @@ pub fn llm_base_url(api_url: &str) -> String {
     }
 }
 
-/// A fresh screenshot for the agent's vision tool, scaled down to keep it cheap.
-pub fn screenshot() -> Result<PathBuf, String> {
-    let path = home_dir().join("screen.jpg");
+fn conversation_artifact_id(id: &str) -> Result<&str, String> {
+    if id.len() == 32
+        && id
+            .bytes()
+            .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+    {
+        Ok(id)
+    } else {
+        Err("Invalid conversation id".into())
+    }
+}
+
+/// A fresh screenshot for one conversation's vision tool, scaled down to keep it cheap.
+pub fn screenshot(conversation_id: &str) -> Result<PathBuf, String> {
+    let conversation_id = conversation_artifact_id(conversation_id)?;
+    if !crate::onboarding::check_screen_recording() {
+        crate::onboarding::open_screen_recording_settings();
+        return Err("Screen Recording permission is off. System Settings is open to Privacy & Security > Screen Recording; allow Zana, then retry. If it is still denied, quit and reopen Zana.".into());
+    }
+
+    let path = home_dir().join(format!("screen-{conversation_id}.jpg"));
     let ok = std::process::Command::new("/usr/sbin/screencapture")
         .args(["-x", "-t", "jpg"])
         .arg(&path)
@@ -214,13 +321,34 @@ pub fn screenshot() -> Result<PathBuf, String> {
         .map(|s| s.success())
         .unwrap_or(false);
     if !ok || !path.is_file() {
-        return Err("Screen capture failed; Zana may need Screen Recording permission".into());
+        return Err("Screen capture failed. Check Screen Recording permission in System Settings, then retry.".into());
     }
     let _ = std::process::Command::new("/usr/bin/sips")
         .args(["-Z", "1600"])
         .arg(&path)
         .output();
     Ok(path)
+}
+
+/// Clear only the Voicebot transcript and its unread marker, sharing the sidecar lock with Python.
+pub fn clear_transcript_at(home: &Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(home)?;
+    let path = home.join("transcript.md");
+    let lock_path = path.with_extension("md.lock");
+    let lock = OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(lock_path)?;
+    lock.lock()?;
+    std::fs::write(&path, b"")?;
+    std::fs::write(home.join("transcript.read"), b"0")?;
+    Ok(())
+}
+
+pub fn clear_transcript() -> Result<(), String> {
+    clear_transcript_at(&home_dir()).map_err(|error| error.to_string())
 }
 
 /// A command-line tool from PATH or the usual install folders (apps opened from
@@ -299,10 +427,19 @@ pub fn mint_token(key: &str, secret: &str, identity: &str, room: &str, ttl: Dura
 // ---------------------------------------------------------------------------
 
 #[derive(Debug, Clone, Serialize)]
+pub struct SetupProgress {
+    pub current: u8,
+    pub total: u8,
+}
+
+#[derive(Debug, Clone, Serialize)]
 pub struct Status {
-    /// off, installing, starting, loading, ready, error
+    /// off, installing, starting, loading, ready, error.
     pub stage: String,
     pub detail: String,
+    pub progress: Option<SetupProgress>,
+    /// A parsed `brew install ...` command for missing Homebrew tools.
+    pub install_command: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -347,18 +484,40 @@ fn is_enabled() -> bool {
 }
 
 fn set_status(stage: &str, detail: impl Into<String>) {
-    let detail = detail.into();
+    set_status_with_progress(stage, detail.into(), None);
+}
+
+fn set_progress(stage: &str, current: u8, total: u8, detail: impl Into<String>) {
+    set_status_with_progress(stage, detail.into(), Some(SetupProgress { current, total }));
+}
+
+fn set_status_with_progress(stage: &str, detail: String, progress: Option<SetupProgress>) {
+    let install_command = install_command_from_detail(&detail);
     log::info!("[Voicebot] {stage}: {detail}");
     state().lock().unwrap().status = Some(Status {
         stage: stage.into(),
         detail,
+        progress,
+        install_command,
     });
+}
+
+fn install_command_from_detail(detail: &str) -> Option<String> {
+    let command = detail
+        .split_once("(brew install ")?
+        .1
+        .split(')')
+        .next()?
+        .trim();
+    (!command.is_empty()).then(|| format!("brew install {command}"))
 }
 
 pub fn status() -> Status {
     state().lock().unwrap().status.clone().unwrap_or(Status {
         stage: "off".into(),
         detail: "Voicebot Mode is off".into(),
+        progress: None,
+        install_command: None,
     })
 }
 
@@ -392,8 +551,20 @@ fn status_text(status: &Option<Status>) -> String {
 }
 
 /// Start everything on a background thread; progress shows through `status()`.
-pub fn start(code: PathBuf) {
-    set_enabled(true);
+pub fn start(code: PathBuf) -> Result<(), String> {
+    {
+        // `enabled` is the lifecycle flag: stop() and a permanent failure clear it, so a
+        // stale "ready" status after stop() never blocks a restart.
+        let mut guard = state().lock().unwrap();
+        if guard.enabled {
+            let stage = guard
+                .status
+                .as_ref()
+                .map_or("starting", |s| s.stage.as_str());
+            return Err(format!("Voicebot is already {stage}"));
+        }
+        guard.enabled = true;
+    }
     set_status("starting", "Starting Voicebot");
     std::thread::spawn(move || {
         if let Err(e) = run(&code) {
@@ -406,6 +577,7 @@ pub fn start(code: PathBuf) {
         }
         supervise(&code);
     });
+    Ok(())
 }
 
 #[cfg(unix)]
@@ -415,9 +587,24 @@ fn run(code: &Path) -> Result<(), String> {
     std::fs::create_dir_all(&logs).map_err(|e| e.to_string())?;
     sweep_orphans(&home);
     ensure_prompt(code).map_err(|e| format!("Could not set up {}: {e}", home.display()))?;
+    // Before bootstrap or a server can download anything, move the models already on disk.
+    if let Some(legacy) = dirs::home_dir().map(|user_home| user_home.join(".cache/huggingface")) {
+        migrate_legacy_model_folders(&legacy, &huggingface_cache_dir(&home).join("hub"));
+    }
 
+    set_progress(
+        "installing",
+        1,
+        SETUP_STEPS,
+        "Checking Voicebot prerequisites",
+    );
     let livekit = find_tool("livekit-server")
         .ok_or("livekit-server is not installed (brew install livekit)")?;
+    // Decided before bootstrap installs the venv; the speech-model check below uses it.
+    let pending = downloads_pending(
+        home.join("venv/bin/python").is_file(),
+        &huggingface_cache_dir(&home).join("hub"),
+    );
     let python = bootstrap(code, &home, &logs)?;
     fetch_voices(&home)?;
 
@@ -433,7 +620,7 @@ fn run(code: &Path) -> Result<(), String> {
     let rtc_udp = free_udp_port()?;
     let url = format!("ws://127.0.0.1:{lk_port}");
 
-    set_status("starting", "Starting LiveKit");
+    set_progress("starting", 4, SETUP_STEPS, "Starting LiveKit");
     let config = format!(
         "port: {lk_port}\nbind_addresses:\n  - 127.0.0.1\nrtc:\n  tcp_port: {rtc_tcp}\n  udp_port: {rtc_udp}\n  use_external_ip: false\nlogging:\n  level: info\n"
     );
@@ -450,8 +637,13 @@ fn run(code: &Path) -> Result<(), String> {
         std::net::TcpStream::connect(("127.0.0.1", lk_port)).is_ok()
     })?;
 
-    set_status(
+    if pending {
+        check_free_space(&home, "the local speech models")?;
+    }
+    set_progress(
         "loading",
+        SETUP_STEPS,
+        SETUP_STEPS,
         "Loading speech models (first start can take a few minutes)",
     );
     let common = |cmd: &mut std::process::Command| {
@@ -462,6 +654,7 @@ fn run(code: &Path) -> Result<(), String> {
             .env("PYTHONUNBUFFERED", "1")
             // never write bytecode next to the code: in a signed .app that breaks the seal
             .env("PYTHONPYCACHEPREFIX", home.join("pycache"));
+        set_cache_environment(cmd, &home);
     };
     let voice_port_file = home.join("voice-server.port");
     let _ = std::fs::remove_file(&voice_port_file);
@@ -496,7 +689,7 @@ fn run(code: &Path) -> Result<(), String> {
         },
     )?;
 
-    set_status("loading", "Starting the agent");
+    set_progress("loading", SETUP_STEPS, SETUP_STEPS, "Starting the agent");
     let mut agent = std::process::Command::new(&python);
     agent
         .args(["agent.py", "start"])
@@ -571,32 +764,59 @@ fn bootstrap_for_arch(
             .finalize()
     );
     if python.is_file() && std::fs::read_to_string(&marker).ok().as_deref() == Some(want.as_str()) {
+        set_progress("installing", 2, SETUP_STEPS, "Python environment is ready");
         return Ok(python);
     }
 
     let uv = find_tool("uv").ok_or("uv is not installed (brew install uv)")?;
     let log_path = logs.join("install.log");
     let step = |detail: &str, args: &[&str]| -> Result<(), String> {
-        set_status("installing", detail);
-        let log = std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&log_path)
-            .map_err(|e| e.to_string())?;
-        let ok = std::process::Command::new(&uv)
-            .args(args)
-            .current_dir(code)
-            .env("PATH", child_path())
-            .stdout(log.try_clone().map_err(|e| e.to_string())?)
-            .stderr(log)
-            .status()
-            .map_err(|e| e.to_string())?
-            .success();
-        if ok {
-            Ok(())
-        } else {
-            Err(format!("{detail} failed; see logs/install.log"))
-        }
+        retry_with_backoff(
+            || {
+                check_free_space(home, detail).map_err(RetryError::Fatal)?;
+                set_progress("installing", 2, SETUP_STEPS, detail);
+                let log = std::fs::OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open(&log_path)
+                    .map_err(|e| RetryError::Fatal(e.to_string()))?;
+                let ok = std::process::Command::new(&uv)
+                    .args(args)
+                    .current_dir(code)
+                    .env("PATH", child_path())
+                    .env("XDG_CACHE_HOME", cache_dir(home))
+                    .env("HF_HOME", huggingface_cache_dir(home))
+                    .env("HF_HUB_CACHE", huggingface_cache_dir(home).join("hub"))
+                    .env("UV_CACHE_DIR", uv_cache_dir(home))
+                    .stdout(
+                        log.try_clone()
+                            .map_err(|e| RetryError::Fatal(e.to_string()))?,
+                    )
+                    .stderr(log)
+                    .status()
+                    .map_err(|e| RetryError::Transient(e.to_string()))?
+                    .success();
+                if ok {
+                    Ok(())
+                } else {
+                    Err(RetryError::Transient(format!(
+                        "{detail} failed; see logs/install.log"
+                    )))
+                }
+            },
+            |delay, attempt, error| {
+                set_progress(
+                    "installing",
+                    2,
+                    SETUP_STEPS,
+                    format!(
+                        "{detail} failed ({error}); retrying in {}s (attempt {attempt})",
+                        delay.as_secs()
+                    ),
+                );
+            },
+            std::thread::sleep,
+        )
     };
     let venv_s = venv.to_string_lossy().to_string();
     let python_s = python.to_string_lossy().to_string();
@@ -627,18 +847,47 @@ fn bootstrap_for_arch(
             "requirements-nodeps.txt",
         ],
     )?;
-    set_status("installing", "Downloading the turn-detection model");
-    let ok = std::process::Command::new(&python)
-        .args(["agent.py", "download-files"])
-        .current_dir(code)
-        .env("VOICEBOT_HOME", home)
-        .env("PYTHONPYCACHEPREFIX", home.join("pycache"))
-        .output()
-        .map(|o| o.status.success())
-        .unwrap_or(false);
-    if !ok {
-        return Err("Downloading the agent's models failed".into());
-    }
+    retry_with_backoff(
+        || {
+            check_free_space(home, "the turn-detection model").map_err(RetryError::Fatal)?;
+            set_progress(
+                "installing",
+                3,
+                SETUP_STEPS,
+                "Downloading the turn-detection model",
+            );
+            let ok = std::process::Command::new(&python)
+                .args(["agent.py", "download-files"])
+                .current_dir(code)
+                .env("VOICEBOT_HOME", home)
+                .env("PYTHONPYCACHEPREFIX", home.join("pycache"))
+                .env("XDG_CACHE_HOME", cache_dir(home))
+                .env("HF_HOME", huggingface_cache_dir(home))
+                .env("HF_HUB_CACHE", huggingface_cache_dir(home).join("hub"))
+                .status()
+                .map_err(|e| RetryError::Transient(e.to_string()))?
+                .success();
+            if ok {
+                Ok(())
+            } else {
+                Err(RetryError::Transient(
+                    "Downloading the agent's models failed".into(),
+                ))
+            }
+        },
+        |delay, attempt, error| {
+            set_progress(
+                "installing",
+                3,
+                SETUP_STEPS,
+                format!(
+                    "Downloading the turn-detection model failed ({error}); retrying in {}s (attempt {attempt})",
+                    delay.as_secs()
+                ),
+            );
+        },
+        std::thread::sleep,
+    )?;
     std::fs::write(&marker, want).map_err(|e| e.to_string())?;
     Ok(python)
 }
@@ -648,30 +897,151 @@ fn bootstrap_for_arch(
 fn fetch_voices(home: &Path) -> Result<(), String> {
     let dir = home.join("voices/stock");
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-    for name in STOCK_VOICES {
+    for (index, name) in STOCK_VOICES.into_iter().enumerate() {
         let file = dir.join(format!("{name}.pt"));
         if file.is_file() {
             continue;
         }
-        set_status("installing", format!("Downloading voice {name}"));
+        let detail = format!(
+            "Downloading voice {name} ({}/{})",
+            index + 1,
+            STOCK_VOICES.len()
+        );
         let url = format!(
             "https://raw.githubusercontent.com/vibevoice-community/VibeVoice/{VIBEVOICE_COMMIT}/demo/voices/streaming_model/{name}.pt"
         );
         let partial = dir.join(format!("{name}.pt.part"));
-        let ok = std::process::Command::new("curl")
-            .args(["-fsSL", "-m", "120", "-o"])
-            .arg(&partial)
-            .arg(&url)
-            .status()
-            .map(|s| s.success())
-            .unwrap_or(false);
-        if !ok {
-            let _ = std::fs::remove_file(&partial);
-            return Err(format!("Downloading voice {name} failed"));
-        }
-        std::fs::rename(&partial, &file).map_err(|e| e.to_string())?;
+        retry_with_backoff(
+            || {
+                check_free_space(home, "the downloaded voices").map_err(RetryError::Fatal)?;
+                set_progress("installing", 4, SETUP_STEPS, detail.clone());
+                let ok = std::process::Command::new("curl")
+                    .args(["-fsSL", "-m", "120", "-o"])
+                    .arg(&partial)
+                    .arg(&url)
+                    .status()
+                    .map(|s| s.success())
+                    .unwrap_or(false);
+                if !ok {
+                    let _ = std::fs::remove_file(&partial);
+                    return Err(RetryError::Transient(format!(
+                        "Downloading voice {name} failed"
+                    )));
+                }
+                std::fs::rename(&partial, &file).map_err(|e| RetryError::Fatal(e.to_string()))?;
+                Ok(())
+            },
+            |delay, attempt, error| {
+                set_progress(
+                    "installing",
+                    4,
+                    SETUP_STEPS,
+                    format!(
+                        "{detail} failed ({error}); retrying in {}s (attempt {attempt})",
+                        delay.as_secs()
+                    ),
+                );
+            },
+            std::thread::sleep,
+        )?;
     }
     Ok(())
+}
+
+enum RetryError {
+    Transient(String),
+    Fatal(String),
+}
+
+fn retry_with_backoff<T, F, R, S>(
+    mut operation: F,
+    mut report_retry: R,
+    mut sleep: S,
+) -> Result<T, String>
+where
+    F: FnMut() -> Result<T, RetryError>,
+    R: FnMut(Duration, usize, &str),
+    S: FnMut(Duration),
+{
+    for (attempt, &secs) in RETRY_DELAYS_SECS.iter().enumerate() {
+        match operation() {
+            Ok(value) => return Ok(value),
+            Err(RetryError::Fatal(error)) => return Err(error),
+            Err(RetryError::Transient(error)) => {
+                let delay = Duration::from_secs(secs);
+                report_retry(delay, attempt + 1, &error);
+                sleep(delay);
+            }
+        }
+    }
+    operation().map_err(|e| match e {
+        RetryError::Fatal(error) => error,
+        RetryError::Transient(error) => format!(
+            "{error} after {}s of retries; press Retry to try again",
+            RETRY_DELAYS_SECS.iter().sum::<u64>()
+        ),
+    })
+}
+
+#[cfg(unix)]
+fn available_space(path: &Path) -> Result<u64, String> {
+    use std::ffi::CString;
+    use std::mem::MaybeUninit;
+    use std::os::unix::ffi::OsStrExt;
+
+    let path = CString::new(path.as_os_str().as_bytes())
+        .map_err(|_| format!("Could not check free disk space at {}", path.display()))?;
+    let mut stats = MaybeUninit::<libc::statvfs>::uninit();
+    // SAFETY: `stats` points to writable storage and `path` is a valid NUL-terminated path.
+    let result = unsafe { libc::statvfs(path.as_ptr(), stats.as_mut_ptr()) };
+    if result != 0 {
+        return Err(format!(
+            "Could not check free disk space: {}",
+            std::io::Error::last_os_error()
+        ));
+    }
+    // SAFETY: statvfs initialized `stats` when it returned success.
+    let stats = unsafe { stats.assume_init() };
+    // f_bavail is u32 on macOS and u64 on Linux, so the cast is only redundant on Linux.
+    #[allow(clippy::unnecessary_cast)]
+    let blocks = stats.f_bavail as u64;
+    Ok(blocks.saturating_mul(stats.f_frsize))
+}
+
+#[cfg(unix)]
+fn format_gb(bytes: u64) -> String {
+    format!("{:.1}", bytes as f64 / GIB as f64)
+}
+
+#[cfg(unix)]
+fn free_space_error(available: u64, required: u64, operation: &str) -> Option<String> {
+    (available < required).then(|| {
+        format!(
+            "Voicebot needs at least {} GB free for {operation}; this Mac has {} GB available. Free space and retry.",
+            format_gb(required),
+            format_gb(available),
+        )
+    })
+}
+
+#[cfg(unix)]
+fn check_free_space(home: &Path, operation: &str) -> Result<(), String> {
+    let available = available_space(home)?;
+    if let Some(error) = free_space_error(available, REQUIRED_FREE_SPACE_BYTES, operation) {
+        return Err(error);
+    }
+    Ok(())
+}
+
+/// A download is pending when the venv is missing or a speech model has no cached snapshot.
+#[cfg(unix)]
+fn downloads_pending(venv_present: bool, hub: &Path) -> bool {
+    let missing = |repo: &&str| {
+        !hub.join(format!("models--{}", repo.replace('/', "--")))
+            .join("snapshots")
+            .is_dir()
+    };
+    !venv_present || SPEECH_MODELS.iter().any(missing)
 }
 
 #[cfg(unix)]
@@ -1043,6 +1413,99 @@ fn speech_health_is_ok(port: u16) -> bool {
 mod tests {
     use super::*;
 
+    #[test]
+    fn transcript_clear_is_scoped_and_resets_unread_marker() {
+        let home = tempfile::tempdir().unwrap();
+        let transcript = home.path().join("transcript.md");
+        let marker = home.path().join("transcript.read");
+        let unrelated = home.path().join("config.json");
+        std::fs::write(&transcript, "synthetic transcript").unwrap();
+        std::fs::write(&marker, "42").unwrap();
+        std::fs::write(&unrelated, "keep").unwrap();
+
+        clear_transcript_at(home.path()).unwrap();
+
+        assert_eq!(std::fs::read_to_string(transcript).unwrap(), "");
+        assert_eq!(std::fs::read_to_string(marker).unwrap(), "0");
+        assert_eq!(std::fs::read_to_string(unrelated).unwrap(), "keep");
+    }
+
+    #[test]
+    fn conversation_artifact_ids_are_lowercase_hex_and_fixed_length() {
+        let valid = "a".repeat(32);
+        assert_eq!(conversation_artifact_id(&valid), Ok(valid.as_str()));
+        for invalid in ["A".repeat(32), "a".repeat(31), "../outside".to_string()] {
+            assert!(
+                conversation_artifact_id(&invalid).is_err(),
+                "accepted {invalid}"
+            );
+        }
+    }
+
+    #[test]
+    fn legacy_model_folders_move_once_by_exact_name() {
+        let temp = tempfile::tempdir().unwrap();
+        let legacy_hf = temp.path().join("user/.cache/huggingface");
+        let legacy_hub = legacy_hf.join("hub");
+        let new_hub = temp.path().join("home/cache/huggingface/hub");
+        let parakeet = "models--mlx-community--parakeet-tdt-0.6b-v3";
+        let turn = "models--livekit--turn-detector";
+        std::fs::create_dir_all(legacy_hub.join(parakeet).join("blobs")).unwrap();
+        std::fs::write(legacy_hub.join(parakeet).join("blobs/weights"), "model").unwrap();
+        std::fs::create_dir_all(legacy_hub.join(turn)).unwrap();
+        std::fs::create_dir_all(new_hub.join(turn)).unwrap();
+        std::fs::create_dir_all(legacy_hub.join("models--other--shared")).unwrap();
+
+        assert_eq!(
+            migrate_legacy_model_folders(&legacy_hf, &new_hub),
+            vec![parakeet]
+        );
+        assert!(new_hub.join(parakeet).join("blobs/weights").is_file());
+        assert!(!legacy_hub.join(parakeet).exists());
+        // Already in the new cache, so the old copy stays where it is.
+        assert!(legacy_hub.join(turn).is_dir());
+        // A folder outside MODEL_FOLDERS is never touched.
+        assert!(legacy_hub.join("models--other--shared").is_dir());
+        // The next start finds nothing left to move.
+        assert!(migrate_legacy_model_folders(&legacy_hf, &new_hub).is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn legacy_model_symlinks_are_never_followed() {
+        let temp = tempfile::tempdir().unwrap();
+        let outside = temp.path().join("outside");
+        let new_hub = temp.path().join("home/cache/huggingface/hub");
+        let vibevoice = "models--microsoft--VibeVoice-Realtime-0.5B";
+        let parakeet = "models--mlx-community--parakeet-tdt-0.6b-v3";
+
+        let legacy_hf = temp.path().join("user/huggingface");
+        std::fs::create_dir_all(legacy_hf.join("hub")).unwrap();
+        std::fs::create_dir_all(outside.join(vibevoice)).unwrap();
+        std::fs::write(outside.join(vibevoice).join("keep.txt"), "outside").unwrap();
+        std::os::unix::fs::symlink(
+            outside.join(vibevoice),
+            legacy_hf.join("hub").join(vibevoice),
+        )
+        .unwrap();
+        assert!(migrate_legacy_model_folders(&legacy_hf, &new_hub).is_empty());
+        assert!(outside.join(vibevoice).join("keep.txt").exists());
+        assert!(
+            std::fs::symlink_metadata(legacy_hf.join("hub").join(vibevoice))
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
+
+        // A symlinked cache root is not followed either.
+        std::fs::create_dir_all(legacy_hf.join("hub").join(parakeet)).unwrap();
+        let linked_hf = temp.path().join("linked-huggingface");
+        std::os::unix::fs::symlink(&legacy_hf, &linked_hf).unwrap();
+        assert!(migrate_legacy_model_folders(&linked_hf, &new_hub).is_empty());
+        assert!(legacy_hf.join("hub").join(parakeet).is_dir());
+        assert!(!new_hub.exists());
+    }
+
     #[cfg(unix)]
     #[test]
     fn shutdown_signals_all_groups_before_waiting() {
@@ -1099,6 +1562,15 @@ mod tests {
     }
 
     #[test]
+    fn missing_tool_detail_exposes_a_copyable_homebrew_command() {
+        assert_eq!(
+            install_command_from_detail("uv is not installed (brew install uv)"),
+            Some("brew install uv".into())
+        );
+        assert_eq!(install_command_from_detail("setup failed"), None);
+    }
+
+    #[test]
     fn recovery_budget_stops_after_the_third_failure_and_expires() {
         let now = Instant::now();
         let mut budget = RecoveryBudget::default();
@@ -1112,6 +1584,80 @@ mod tests {
             budget.record_failure(now + RECOVERY_WINDOW + Duration::from_secs(3)),
             1
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn low_free_space_error_reports_required_and_available_gb() {
+        let error = free_space_error(
+            2 * GIB,
+            REQUIRED_FREE_SPACE_BYTES,
+            "the local speech models",
+        )
+        .expect("two GB must be below the setup requirement");
+        assert!(error.contains("at least 10.0 GB free"));
+        assert!(error.contains("2.0 GB available"));
+        assert!(error.contains("Free space and retry"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn free_space_is_checked_only_when_a_download_is_pending() {
+        let hub = tempfile::tempdir().unwrap();
+        let cache = |repo: &str| {
+            let snapshots = hub
+                .path()
+                .join(format!("models--{}", repo.replace('/', "--")))
+                .join("snapshots");
+            std::fs::create_dir_all(snapshots).unwrap();
+        };
+        assert!(downloads_pending(false, hub.path()));
+        assert!(downloads_pending(true, hub.path()));
+        cache(SPEECH_MODELS[0]);
+        assert!(downloads_pending(true, hub.path()));
+        cache(SPEECH_MODELS[1]);
+        assert!(!downloads_pending(true, hub.path()));
+    }
+
+    #[test]
+    fn transient_setup_failures_retry_with_capped_backoff() {
+        let mut attempts = 0;
+        let mut delays = Vec::new();
+        let result = retry_with_backoff(
+            || {
+                attempts += 1;
+                if attempts < 3 {
+                    Err(RetryError::Transient("network unavailable".into()))
+                } else {
+                    Ok(())
+                }
+            },
+            |delay, _, _| delays.push(delay.as_secs()),
+            |_| {},
+        );
+
+        assert_eq!(result, Ok(()));
+        assert_eq!(attempts, 3);
+        assert_eq!(delays, vec![1, 2]);
+    }
+
+    #[test]
+    fn exhausted_retries_say_retry_is_possible() {
+        let mut attempts = 0;
+        let result: Result<(), String> = retry_with_backoff(
+            || {
+                attempts += 1;
+                Err(RetryError::Transient("network unavailable".into()))
+            },
+            |_, _, _| {},
+            |_| {},
+        );
+        let total: u64 = RETRY_DELAYS_SECS.iter().sum();
+        let error = result.unwrap_err();
+        assert_eq!(attempts, RETRY_DELAYS_SECS.len() + 1);
+        assert!(error.starts_with("network unavailable"));
+        assert!(error.contains(&format!("{total}s of retries")));
+        assert!(error.contains("press Retry to try again"));
     }
 
     #[cfg(unix)]

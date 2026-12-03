@@ -15,6 +15,7 @@
       "../voicebot/tool_guidance.md": "voicebot/tool_guidance.md",
       "../voicebot/voice_server.py": "voicebot/voice_server.py",
       "../voicebot/generation_health.py": "voicebot/generation_health.py",
+      "../voicebot/startup_retry.py": "voicebot/startup_retry.py",
       "../voicebot/port_reporting.py": "voicebot/port_reporting.py",
       "../voicebot/speech.py": "voicebot/speech.py",
       "../voicebot/listening.py": "voicebot/listening.py",

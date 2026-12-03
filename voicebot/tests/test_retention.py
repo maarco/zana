@@ -14,7 +14,7 @@ except ImportError:  # pragma: no cover - Voicebot's file-lock contract is POSIX
     fcntl = None
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
-from retention import append_bounded, append_bounded_jsonl, prune_prompt_history
+from retention import append_bounded, append_bounded_jsonl, prune_prompt_history, sweep_crash_leftovers
 
 
 class BoundedAppendTest(unittest.TestCase):
@@ -111,6 +111,54 @@ class PromptHistoryTest(unittest.TestCase):
     def test_missing_history_is_harmless(self):
         with tempfile.TemporaryDirectory() as home:
             self.assertEqual(prune_prompt_history(os.path.join(home, "missing")), 0)
+
+
+class CrashSweepTest(unittest.TestCase):
+    def test_removes_only_the_exact_leftover_names(self):
+        with tempfile.TemporaryDirectory() as home:
+            os.makedirs(os.path.join(home, "jobs"))
+            leftovers = [
+                os.path.join(home, "jobs", "a" * 32 + "-job-1.log"),
+                os.path.join(home, "jobs", "a" * 32 + "-job-2.log.tmp"),
+                os.path.join(home, "jobs", "7.log"),
+                os.path.join(home, "screen-" + "a" * 32 + ".jpg"),
+                os.path.join(home, "screen.jpg"),
+            ]
+            kept = [
+                os.path.join(home, "jobs", "notes.log"),
+                os.path.join(home, "jobs", "7.txt"),
+                os.path.join(home, "screen-notes.png"),
+                os.path.join(home, "transcript.jsonl"),
+            ]
+            for path in leftovers + kept:
+                with open(path, "w") as f:
+                    f.write("x")
+            sweep_crash_leftovers(home)
+            for path in leftovers:
+                self.assertFalse(os.path.exists(path), path)
+            for path in kept:
+                self.assertTrue(os.path.exists(path), path)
+
+    def test_never_follows_symlinks(self):
+        with tempfile.TemporaryDirectory() as root:
+            home = os.path.join(root, "home")
+            outside = os.path.join(root, "outside")
+            os.makedirs(home)
+            os.makedirs(outside)
+            outside_log = os.path.join(outside, "a" * 32 + "-job-1.log")
+            outside_shot = os.path.join(outside, "screen-elsewhere.jpg")
+            for path in (outside_log, outside_shot):
+                with open(path, "w") as f:
+                    f.write("keep")
+            os.symlink(outside, os.path.join(home, "jobs"))
+            os.symlink(outside_shot, os.path.join(home, "screen-" + "a" * 32 + ".jpg"))
+            sweep_crash_leftovers(home)
+            self.assertTrue(os.path.exists(outside_log))
+            self.assertTrue(os.path.exists(outside_shot))
+
+    def test_missing_folder_is_harmless(self):
+        with tempfile.TemporaryDirectory() as root:
+            sweep_crash_leftovers(os.path.join(root, "missing"))
 
 
 if __name__ == "__main__":
