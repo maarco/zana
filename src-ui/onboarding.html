@@ -795,14 +795,14 @@
         <div class="awakening">Finish setting up your Voicebot</div>
         <div class="subtitle">Choose a chat model and API key in Preferences. Your wake word is optional and can be changed there.</div>
         <div class="voicebot-setup-status" id="voicebot-setup-status" role="status" aria-live="polite">
-          <div class="setup-title" id="voicebot-setup-title">Voicebot setup</div>
+          <div class="setup-title" id="voicebot-setup-title">Voicebot Setup</div>
           <div class="setup-detail" id="voicebot-setup-detail">Checking prerequisites...</div>
           <progress id="voicebot-setup-progress" max="5" value="0" hidden></progress>
           <div class="voicebot-setup-actions">
             <code id="voicebot-install-command" hidden></code>
-            <button type="button" id="voicebot-copy-command" onclick="copyVoicebotCommand()" hidden>Copy command</button>
+            <button type="button" id="voicebot-copy-command" onclick="copyVoicebotCommand()" hidden>Copy Command</button>
             <a id="voicebot-homebrew" href="https://brew.sh" target="_blank" rel="noreferrer" hidden>Install Homebrew</a>
-            <button type="button" id="voicebot-retry" onclick="retryVoicebotSetup()" hidden>Retry Voicebot setup</button>
+            <button type="button" id="voicebot-retry" onclick="retryVoicebotSetup()" hidden>Retry Voicebot Setup</button>
           </div>
         </div>
       </div>
@@ -1271,7 +1271,7 @@
         loading: 'Loading Voicebot', ready: 'Voicebot ready',
         error: 'Voicebot setup needs attention', off: 'Voicebot is off',
       };
-      title.textContent = stageNames[status.stage] || 'Voicebot setup';
+      title.textContent = stageNames[status.stage] || 'Voicebot Setup';
       detail.textContent = status.detail || '';
       if (status.progress) {
         progress.hidden = false;

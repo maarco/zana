@@ -437,14 +437,14 @@ var(--background);
       </div>
 
       <div class="voicebot-setup" id="voicebot-setup" role="status" aria-live="polite">
-        <div class="setting-label" id="voicebot-setup-title">Voicebot setup</div>
+        <div class="setting-label" id="voicebot-setup-title">Voicebot Setup</div>
         <div class="setting-desc" id="voicebot-setup-detail">Checking prerequisites...</div>
         <progress id="voicebot-setup-progress" max="5" value="0" hidden></progress>
         <div class="voicebot-setup-actions">
           <code id="voicebot-install-command" hidden></code>
-          <button class="btn-secondary" type="button" id="voicebot-copy-command" hidden>Copy command</button>
+          <button class="btn-secondary" type="button" id="voicebot-copy-command" hidden>Copy Command</button>
           <a id="voicebot-homebrew" href="https://brew.sh" target="_blank" rel="noreferrer" hidden>Install Homebrew</a>
-          <button class="btn-secondary" type="button" id="voicebot-retry" hidden>Retry setup</button>
+          <button class="btn-secondary" type="button" id="voicebot-retry" hidden>Retry Setup</button>
         </div>
       </div>
 
@@ -718,7 +718,7 @@ var(--background);
       const copy = voicebotEl('voicebot-copy-command');
       const homebrew = voicebotEl('voicebot-homebrew');
       const retry = voicebotEl('voicebot-retry');
-      title.textContent = stageNames[status.stage] || status.stage || 'Voicebot setup';
+      title.textContent = stageNames[status.stage] || status.stage || 'Voicebot Setup';
       detail.textContent = status.detail || '';
       if (status.progress) {
         progress.hidden = false;
