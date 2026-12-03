@@ -37,6 +37,95 @@ fn onboarding_is_voicebot_setup_without_whisper_download() {
 }
 
 #[test]
+fn voicebot_setup_exposes_progress_prerequisites_disk_and_retry() {
+    let onboarding = read_repo_file("src-ui/onboarding.html");
+    let preferences = read_repo_file("src-ui/preferences.html");
+    let voicebot = read_repo_file("src-tauri/src/voicebot.rs");
+    let commands = read_repo_file("src-tauri/src/commands/voicebot.rs");
+    let main = read_repo_file("src-tauri/src/main.rs");
+    let install = read_repo_file("INSTALL.md");
+
+    for marker in [
+        "voicebot-setup-progress",
+        "retryVoicebotSetup",
+        "voicebot-install-command",
+        "https://brew.sh",
+    ] {
+        assert!(
+            onboarding.contains(marker),
+            "onboarding is missing {marker}"
+        );
+    }
+    for marker in [
+        "voicebot-setup-progress",
+        "voicebot-retry",
+        "retry_voicebot",
+        "voicebot-install-command",
+    ] {
+        assert!(
+            preferences.contains(marker),
+            "preferences is missing {marker}"
+        );
+    }
+    for marker in [
+        "RETRY_DELAYS_SECS",
+        "statvfs",
+        "REQUIRED_FREE_SPACE_BYTES",
+        "brew install uv",
+        "brew install livekit",
+        "Free space and retry",
+        "set_progress(\"starting\", 4",
+        "set_progress(\"loading\", SETUP_STEPS, SETUP_STEPS",
+    ] {
+        assert!(voicebot.contains(marker), "startup is missing {marker}");
+    }
+    assert!(read_repo_file("voicebot/voice_server.py").contains("retry_startup"));
+    assert!(commands.contains("pub async fn retry_voicebot"));
+    assert!(main.contains("commands::retry_voicebot"));
+    assert!(install.contains("at least 10 GB"));
+}
+
+#[test]
+fn mac_permission_recovery_is_wired_without_removing_existing_privacy_contracts() {
+    let onboarding = read_repo_file("src-tauri/src/onboarding.rs");
+    let command_module = read_repo_file("src-tauri/src/commands/onboarding.rs");
+    let main = read_repo_file("src-tauri/src/main.rs");
+    let ui = read_repo_file("src-ui/onboarding.html");
+    let plist = read_repo_file("src-tauri/Info.plist");
+    let entitlements = read_repo_file("src-tauri/entitlements.plist");
+
+    assert!(onboarding.contains("CGPreflightScreenCaptureAccess"));
+    assert!(onboarding.contains("AEDeterminePermissionToAutomateTarget"));
+    assert!(onboarding.contains("Privacy_ScreenCapture"));
+    assert!(onboarding.contains("Privacy_Automation"));
+    for command in [
+        "check_screen_recording_permission",
+        "check_automation_permission",
+        "open_screen_recording_settings",
+        "open_automation_settings",
+    ] {
+        assert!(
+            command_module.contains(command),
+            "onboarding command module must expose {command}"
+        );
+        assert!(
+            main.contains(&format!("commands::{command}")),
+            "main.rs must register {command}"
+        );
+        assert!(
+            ui.contains(&format!("'{command}'")),
+            "onboarding UI must invoke {command}"
+        );
+    }
+
+    assert!(plist.contains("<key>NSAppleEventsUsageDescription</key>"));
+    assert!(plist.contains("Apple Events"));
+    assert!(entitlements.contains("<key>com.apple.security.automation.apple-events</key>"));
+    assert!(entitlements.contains("<key>com.apple.security.device.audio-input</key>"));
+    assert!(entitlements.contains("<key>com.apple.security.app-sandbox</key>"));
+}
+
+#[test]
 fn preferences_window_has_tauri_capability() {
     let tauri_config: Value =
         serde_json::from_str(&read_repo_file("src-tauri/tauri.conf.json")).unwrap();
@@ -109,6 +198,66 @@ fn preferences_save_uses_backend_save_command() {
             || html.contains("invoke(\"save_preferences\""),
         "Save must call a single backend save_preferences command instead of closing after only saving orb style"
     );
+}
+
+#[test]
+fn data_cleanup_requires_confirmation_and_stays_on_owned_roots() {
+    let html = read_repo_file("src-ui/preferences.html");
+    let command = read_repo_file("src-tauri/src/commands/cleanup.rs");
+    let cleanup = read_repo_file("src-tauri/src/cleanup.rs");
+    let main = read_repo_file("src-tauri/src/main.rs");
+
+    for marker in [
+        "Remove All Zana Data",
+        "window.confirm(",
+        "get_zana_data_inventory",
+        "remove_all_zana_data",
+        "{ confirmed: true }",
+        "Shared Hugging Face and uv caches are not touched",
+    ] {
+        assert!(
+            html.contains(marker),
+            "Preferences must keep cleanup marker {marker}"
+        );
+    }
+    let install = read_repo_file("INSTALL.md");
+    for marker in [
+        "~/Library/Application Support/Zana/voicebot/cache/huggingface/",
+        "~/Library/Application Support/Zana/voicebot/cache/uv/",
+        "~/.cache/huggingface/",
+        "~/Library/Caches/uv/",
+    ] {
+        assert!(
+            install.contains(marker),
+            "INSTALL.md must inventory {marker}"
+        );
+    }
+
+    assert!(
+        command.contains("if !confirmed"),
+        "the backend cleanup command must reject missing confirmation"
+    );
+    assert!(
+        command.contains("voicebot::stop"),
+        "cleanup must stop Voicebot before moving its files"
+    );
+    assert!(
+        main.contains("commands::remove_all_zana_data"),
+        "the cleanup command must be registered with Tauri"
+    );
+    for marker in ["symlink_metadata", "fs::rename", "TAURI_APP_IDENTIFIER"] {
+        assert!(
+            cleanup.contains(marker),
+            "cleanup must keep its safe-Trash boundary marker {marker}"
+        );
+    }
+    let voicebot = read_repo_file("src-tauri/src/voicebot.rs");
+    for marker in ["HF_HOME", "HF_HUB_CACHE", "UV_CACHE_DIR"] {
+        assert!(
+            voicebot.contains(marker),
+            "Voicebot must scope cache writes with {marker}"
+        );
+    }
 }
 
 #[test]
@@ -688,6 +837,7 @@ fn voicebot_preferences_commands_and_bundle_stay_wired() {
     let main_rs = read_repo_file("src-tauri/src/main.rs");
     let config = read_repo_file("src-tauri/tauri.conf.json");
     let supervisor = read_repo_file("src-tauri/src/voicebot.rs");
+    let agent = read_repo_file("voicebot/agent.py");
 
     for id in [
         "voicebot-orb-design",
@@ -700,6 +850,8 @@ fn voicebot_preferences_commands_and_bundle_stay_wired() {
         "voicebot-terminal-toggle",
         "voicebot-context-command",
         "voicebot-wake-word",
+        "voicebot-transcript-retention-days",
+        "voicebot-clear-transcript",
         "voicebot-prompt",
         "voicebot-mcp",
         "voicebot-save",
@@ -723,9 +875,11 @@ fn voicebot_preferences_commands_and_bundle_stay_wired() {
         "commands::voicebot_join",
         "commands::voicebot_screen_context",
         "commands::set_voicebot_wake_word",
+        "commands::set_voicebot_transcript_retention_days",
         "commands::voicebot_debug_tail",
         "open_voicebot_debug",
         "commands::voicebot_screenshot",
+        "commands::clear_voicebot_transcript",
         "voicebot_paste",
     ] {
         assert!(main_rs.contains(command), "main.rs must register {command}");
@@ -752,10 +906,20 @@ fn voicebot_preferences_commands_and_bundle_stay_wired() {
         preferences.contains("data-section=\"model\"") && supervisor.contains("\"llm\""),
         "Preferences > Model must be written into the agent's config"
     );
+    assert!(
+        orb.contains("conversationId: payload") && supervisor.contains("transcript_retention_days"),
+        "the screenshot RPC must pass a conversation id and retention must reach the agent config"
+    );
+    assert!(
+        agent.contains("TRANSCRIPT.prune_old(retention_days)")
+            && agent.contains("await agent.jobs.cleanup()")
+            && agent.contains("remove_conversation_screenshot(HOME, agent.conversation_id)"),
+        "conversation startup and shutdown must prune transcript and clean scoped artifacts"
+    );
     // Every file the supervisor needs ships in the bundle.
     assert_eq!(
         Zana_app::voicebot::CODE_FILES.len(),
-        17,
+        18,
         "the Voicebot bundle file list must include all runtime files"
     );
     for file in [
@@ -764,6 +928,7 @@ fn voicebot_preferences_commands_and_bundle_stay_wired() {
         "tool_guidance.md",
         "voice_server.py",
         "generation_health.py",
+        "startup_retry.py",
         "port_reporting.py",
         "speech.py",
         "listening.py",

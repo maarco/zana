@@ -8,9 +8,9 @@ zana.screenshot (path of a fresh screenshot) and zana.mute (turn the mic off).
 Per-user files live in VOICEBOT_HOME (Zana's app-data folder):
   .env               keys and model overrides (see README.md)
   system_prompt.md   the system prompt (edited in Zana's Preferences)
-  config.json        {"terminal": bool, "wake_word": str, "wake_timeout_seconds": int}
+  config.json        {"terminal": bool, "wake_word": str, "transcript_retention_days": int}
   mcp.json           MCP servers, Claude Desktop format: {"mcpServers": {...}}
-  transcript.md      everything heard and said, always appended
+  transcript.md      everything heard and said, retained for the configured age window
 """
 import asyncio
 import base64
@@ -23,16 +23,19 @@ import random
 import re
 import threading
 import time
+import uuid
 from pathlib import Path
 
 import updater
 from dotenv import load_dotenv
 from fillers import DEFAULT_PHRASES, Fillers, chunks_with_gap
-from jobs import Jobs, conversation_end_warning
+from jobs import Jobs, conversation_end_warning, shared_once
 from listening import (
     ToolCallText,
     Transcript,
     clean,
+    normalize_retention_days,
+    remove_conversation_screenshot,
     heard_wake_word,
     is_goodbye,
     parse_text_tool_calls,
@@ -69,7 +72,9 @@ from prompt_guidance import (
     remove_legacy_guidance_after_consent,
     take_legacy_prompt_offer,
 )
-from retention import append_bounded_jsonl, prune_prompt_history
+from recall import read_memories
+from recall import recall as recall_memories
+from retention import append_bounded_jsonl, prune_prompt_history, sweep_crash_leftovers
 from speech import TOOL_SAY, join_sentences, one_sentence, speakable_stream
 from voiceprint import RATE, VoicePrint, VoiceTap, speech_seconds, to_mono_16k
 
@@ -80,13 +85,19 @@ load_dotenv(os.path.join(HOME, ".env"))
 VOICE = os.getenv("VOICE_SERVER_URL", "http://127.0.0.1:8800/v1")
 FAST = float(os.getenv("VOICEBOT_FAST_SECONDS", "3"))  # slower terminal commands answer "on it" now and report later
 TERMINAL_TIMEOUT = float(os.getenv("VOICEBOT_TERMINAL_TIMEOUT", "900"))  # jobs are stopped after 15 minutes
-TRANSCRIPT = Transcript(HOME)  # always-on: every line heard and said
+TRANSCRIPT = Transcript(HOME)  # locally retained; age pruning runs at conversation start
 FILLERS = Fillers(HOME)  # thinking sounds, made in Voicebot's voice and cached
 DEBUG_LOG = os.path.join(HOME, "logs", "debug.jsonl")  # what Voicebot does, for Zana's Debug window
 MAX_DEBUG_LOG_BYTES = 20 * 1024 * 1024
 MAX_PROMPT_HISTORY = 20
 _DEBUG_LOG_LOCK = threading.Lock()
 SAY = "\n(Now answer concisely in plain spoken words.)"
+RECALL_IDLE_MINUTES = 10
+RECALL_SECONDS = 8.0  # tool and compaction recall: nobody is waiting on a reply
+IDLE_RECALL_SECONDS = 3.0  # recall on a live turn holds the reply, so it gives up sooner
+RECALLED = "What you remember that bears on this (from your recall; use it, never read it out):\n"
+MUTED = ("You are muted: nothing you say or describe is heard, so work quietly. Keep working and calling tools; "
+         "call unmute() first whenever the user needs to hear you, like when the work is done.")
 MIN_VOICE_CHECK = int(0.5 * RATE)  # shorter turns are not checked against the voice print
 # Every tool, as the model sees it, gets this required field; its text is spoken while the tool runs.
 SAY_FIELD = {"type": "string",
@@ -279,7 +290,17 @@ async def zana(method: str, payload: str = "") -> str:
 
 
 class Voicebot(Agent):
-    def __init__(self, config: dict, publish) -> None:
+    # recall (recall.py): the first turn after recall_idle seconds brings up what bears on it, and what it
+    # brought up at the last compaction stays in the instructions
+    recall_idle = RECALL_IDLE_MINUTES * 60
+    recalled = ""
+    muted = False  # mute(): speech is dropped, the model keeps working and listening (#78)
+    spoke_muted = False  # it wrote words while muted; the next step is told they were not heard
+
+    def __init__(self, config: dict, publish, jobs: Jobs | None = None,
+                 conversation_id: str | None = None) -> None:
+        self.conversation_id = conversation_id or uuid.uuid4().hex
+        self.jobs = jobs or Jobs(HOME, TERMINAL_TIMEOUT, self.conversation_id)
         self.name = str(config.get("name") or "Voicebot").strip()
         self.base_instructions = build_instructions(self.name)
         self.summary = ""  # the compacted part of this conversation, kept at the end of the instructions
@@ -309,9 +330,11 @@ class Voicebot(Agent):
         self.compact_chars = int(config.get("compact_chars") or COMPACT_CHARS)
         self.compact_at = self.compact_chars
         self.compacting = False
+        self.recall_idle = float(config.get("recall_idle_minutes") or RECALL_IDLE_MINUTES) * 60
         self.enrolling = False
         self.enroll_audio: list = []
-        threading.Thread(target=self._warm_voiceprint, daemon=True).start()
+        if os.getenv("VOICEBOT_TEST_MODE") != "1":
+            threading.Thread(target=self._warm_voiceprint, daemon=True).start()
         self.base_tools = list(self.tools)
         self.mcp_servers_live: list = []
         self.mcp_tools: list = []
@@ -329,6 +352,7 @@ class Voicebot(Agent):
     def go_to_sleep(self) -> None:
         debug("sleep", wake_word=self.wake_word)
         self.asleep = True
+        self.muted = self.spoke_muted = False  # waking with the wake word should be heard
         TRANSCRIPT.mark_read()
         self.publish("sleep", asleep=True, wake_word=self.wake_word)
 
@@ -371,10 +395,11 @@ class Voicebot(Agent):
                        "vision model answer a question about it."),
             "debug": ("Right-clicking the orb (or Preferences, Voicebot, Debug) opens the Debug window: everything you "
                       "heard, said and ran, with errors."),
-            "transcript": ("Everything heard and said is written to the always-on transcript file, across every "
-                           "conversation; on the wake word you get the part said while you were asleep. "
-                           "search_conversations finds words in it, with dates. Long conversations are compacted: "
-                           "older turns are folded into a summary to keep you fast, and the transcript keeps everything."),
+            "transcript": (f"Everything heard and said is written to the local transcript across conversations; "
+                           f"on the wake word you get the part said while you were asleep. It keeps the newest "
+                           f"{TRANSCRIPT.retention_days} days by default, and the user can change that or clear it "
+                           "in Preferences > Voicebot. search_conversations finds words in it, with dates. "
+                           "Long conversations are compacted in chat; that does not change the retained transcript."),
             "prompt": (f"Your system prompt is the user's own file, system_prompt.md in your Voicebot folder ({HOME}). "
                        "You may read it out or summarize it when asked (read_system_prompt). edit_system_prompt changes "
                        "it (exact find and replace, or append) and reloads it at once, keeping a backup; "
@@ -388,7 +413,8 @@ class Voicebot(Agent):
                          "change_setting changes voice, model, reasoning, vision_model, thinking_sounds, "
                          "thinking_sound_lines, remake_sounds_days, mic_check_minutes, orb_design (original, "
                          "strands, halo, fur, nebula, liquid), mood_minutes, interrupt (voice: only the enrolled "
-                         "voice can interrupt you, or anyone), and terminal (off only). set_mood shows "
+                         "voice can interrupt you, or anyone), and terminal (off only). Transcript retention is "
+                         "changed in Preferences, and set_mood shows "
                          "your mood with the orb (calm, focused, warm, playful, dreamy, cool), at most every few minutes. "
                          "A model, reasoning or vision change starts a fresh conversation after your reply; say so. "
                          "You cannot change the API key or URL or turn the terminal on: the user does that in "
@@ -483,15 +509,23 @@ class Voicebot(Agent):
         tool runs and removed before the tool sees its arguments. Some models now and then write a tool
         call out as text (<|tool_call_begin|>..., <tool_call>...): that text is held back, never spoken,
         and run as a real tool call."""
+        if self.muted and self.spoke_muted:  # told only when it tried to talk; the mute result said the rest
+            self.spoke_muted = False
+            chat_ctx = chat_ctx.copy()
+            chat_ctx.add_message(role="system", content="You're on mute; that wasn't heard. Call unmute() to talk.")
         split = ToolCallText()
         shown = [with_say(tool) for tool in tools]  # a new list: execution keeps the real tools
         # a step right after tool results is research going on: it sounds like it ("Hmm... checking the logs")
         after_tools = bool(chat_ctx.items) and chat_ctx.items[-1].type == "function_call_output"
         step_text = ""  # what the model itself wrote in this step, to keep the description from repeating it
-        async for chunk in Agent.default.llm_node(self, chat_ctx, shown, model_settings):
+        stream = Agent.default.llm_node(self, chat_ctx, shown, model_settings)
+        async for chunk in stream:
             delta = getattr(chunk, "delta", None)
             if delta is not None and delta.content:
                 delta.content = split.feed(delta.content) or None
+                if split.done:  # the written-out calls are complete; a runaway tail would hold the reply
+                    await stream.aclose()
+                    break
                 step_text += delta.content or ""
                 if not delta.content and not delta.tool_calls:
                     continue
@@ -545,6 +579,7 @@ class Voicebot(Agent):
             TRANSCRIPT.record("Other", heard)
             debug("heard", text=heard, action="ignored (too little audio of its own to check the voice)")
             raise StopResponse()
+        idle = time.time() - self.last_heard >= self.recall_idle  # read before gate() marks this turn
         extra = self.gate(heard, score)
         if extra is not None and is_goodbye(heard):
             await self.sign_off()
@@ -556,7 +591,9 @@ class Voicebot(Agent):
             turn_ctx.add_message(role="system", content="Context for this turn (live state and how-to):\n" + notes)
         if extra is None:
             raise StopResponse()
-        self.play_filler()
+        self.play_filler()  # first, so the user hears Voicebot is on it while recall runs
+        if idle and (briefing := await self.recall_for(heard, "idle", timeout=IDLE_RECALL_SECONDS)):
+            turn_ctx.add_message(role="system", content=RECALLED + briefing)
         if extra:
             new_message.content.append(extra)
 
@@ -588,10 +625,13 @@ class Voicebot(Agent):
 
     async def check_barge_in(self) -> None:
         """Score the speech against the voice print once BARGE_IN_SECONDS of it is in (or when it ends, if
-        shorter), and again as more comes, up to SHORT_TURN seconds: a match interrupts Voicebot, as any voice
-        would have before. Other voices never do: Voicebot keeps going, their turn is dropped unanswered, and
-        their audio is let go so it doesn't blur the next voice check."""
-        loop, checked, verdict = asyncio.get_running_loop(), 0.0, None
+        shorter), and again as more comes, up to SHORT_TURN seconds. A short clip scores about the same for
+        the user and for a TV (#75), so a match while they are still talking only pauses the reply; it is cut
+        once the speech ends on a match or a SHORT_TURN check confirms it, and resumes otherwise. Other voices
+        never interrupt: Voicebot keeps going, their turn is dropped unanswered, and their audio is let go so
+        it doesn't blur the next voice check."""
+        loop, checked, verdict, paused, cut = asyncio.get_running_loop(), 0.0, None, False, False
+        audio_out = self.session.output.audio if getattr(self.session, "output", None) else None
         try:
             while self.replying():
                 talking = self.session.user_state == "speaking"
@@ -609,23 +649,37 @@ class Voicebot(Agent):
                         return  # that reply ended while scoring; the turn goes the normal way
                     verdict = score >= self.cutoff(seconds)
                     self.last_voice = (time.time(), verdict)
-                    if verdict:
+                    if verdict and (not talking or seconds >= SHORT_TURN or not self.voiceprint.enrolled):
                         debug("interrupt", voice_match=round(score, 2), seconds=round(seconds, 1))
-                        reply.allow_interruptions = True  # the user's turn is then taken while the reply winds down
-                        self.session.interrupt(force=True)
+                        cut = self.cut_reply(reply)
                         return
+                    if verdict and not paused and audio_out is not None and audio_out.can_pause:
+                        audio_out.pause()  # hold the reply while more of the voice comes in
+                        paused = True
+                        debug("interrupt", action="paused", voice_match=round(score, 2), seconds=round(seconds, 1))
                     if seconds >= SHORT_TURN:
                         break
                 if not talking:
                     break
                 await asyncio.sleep(0.1)
-            if verdict is False and self.replying():
+            if verdict and self.replying():  # the speech ended right after a match
+                debug("interrupt", voice_match=round(score, 2), seconds=round(checked, 1))
+                cut = self.cut_reply(self.session.current_speech)
+            elif verdict is False and self.replying():
                 self.tap.take()  # its turn is dropped while the reply plays; its audio goes with it
                 debug("interrupt", action="ignored (not your voice)", seconds=round(checked, 1))
         except RuntimeError:
             pass  # the conversation is closing
         finally:
+            if paused and not cut:
+                audio_out.resume()
+                debug("interrupt", action="resumed (not your voice)", seconds=round(checked, 1))
             self.barging = False
+
+    def cut_reply(self, reply) -> bool:
+        reply.allow_interruptions = True  # the user's turn is then taken while the reply winds down
+        self.session.interrupt(force=True)
+        return True
 
     # ---------- thinking sounds ----------
 
@@ -693,9 +747,21 @@ class Voicebot(Agent):
             debug("mood", mood=mood, design=design)
         return result + SAY
 
+    async def tts_node(self, text, model_settings):
+        """Muted: what would be spoken (replies, step descriptions, announcements) is dropped, and the next
+        model step is told so. Otherwise speech as usual."""
+        if not self.muted:
+            async for frame in Agent.default.tts_node(self, text, model_settings):
+                yield frame
+            return
+        dropped = "".join([chunk async for chunk in text]).strip()
+        if dropped:
+            self.spoke_muted = True
+            debug("muted", dropped=dropped[:300])
+
     def play_filler(self) -> None:
         """A random thinking sound while the reply is worked out; a short pause follows it."""
-        picked = FILLERS.pick() if self.fillers_on else None
+        picked = FILLERS.pick() if self.fillers_on and not self.muted else None
         if not picked:
             return
         path, phrase = picked
@@ -717,14 +783,48 @@ class Voicebot(Agent):
     def full_instructions(self) -> str:
         if not self.summary:
             return self.base_instructions
-        return (self.base_instructions + "\n\nSummary of the earlier part of this conversation (older turns were "
+        text = (self.base_instructions + "\n\nSummary of the earlier part of this conversation (older turns were "
                 "compacted into it; search_conversations finds the exact words):\n" + self.summary)
+        if self.recalled:
+            text += "\n\n" + RECALLED + self.recalled
+        return text
+
+    async def recall_after_compaction(self) -> None:
+        """Details the summary dropped can come back: recall runs on the summary and the latest words, and
+        what it brings up stays in the instructions until the next compaction."""
+        try:
+            self.recalled = await self.recall_for(self.summary[-2000:] + "\n" + self.last_user_text, "compaction")
+            await self.update_instructions(self.full_instructions())  # also drops an older, now stale briefing
+        except RuntimeError:
+            pass  # the conversation is closing
+
+    async def recall_for(self, now: str, trigger: str, timeout: float = RECALL_SECONDS) -> str:
+        """What recall brings up about `now` (recall.py), using the chat model; "" when nothing."""
+        async def ask(system: str, user: str) -> str:
+            ctx = llm.ChatContext.empty()
+            ctx.add_message(role="system", content=system)
+            ctx.add_message(role="user", content=user)
+            reply = ""
+            async with self.session.llm.chat(chat_ctx=ctx) as stream:
+                async for chunk in stream:
+                    if chunk.delta and chunk.delta.content:
+                        reply += chunk.delta.content
+            return reply
+        started = time.time()
+        try:
+            briefing = await recall_memories(ask, now, read_memories(HOME), TRANSCRIPT.search_async, timeout=timeout)
+        except Exception as exc:  # noqa: BLE001 - recall is a bonus; the turn goes on without it
+            debug("error", source="recall", error=str(exc)[:300])
+            return ""
+        debug("recall", trigger=trigger, seconds=round(time.time() - started, 1), chars=len(briefing),
+              text=briefing[:400])
+        return briefing
 
     async def compact(self) -> None:
         """Summarize all but the last few turns with the chat model and move the summary into the instructions
         (one system message; a made-up assistant turn holding it led the model to write tool calls as text).
-        The previous summary is folded into the new one, so the context stays bounded; the transcript file
-        keeps everything."""
+        The previous summary is folded into the new one, so the context stays bounded; the local transcript's
+        separate age-retention and Clear Transcript controls are unchanged."""
         try:
             snapshot = self.chat_ctx.copy()
             order = {item.id: index for index, item in enumerate(snapshot.items)}
@@ -764,6 +864,7 @@ class Voicebot(Agent):
             debug("compact", before_items=before_items, before_chars=before_chars,
                   after_items=len(compacted.items), after_chars=after, summary=self.summary)
             self.compact_at = max(self.compact_chars, after + len(self.summary) + self.compact_chars // 2)
+            asyncio.create_task(self.recall_after_compaction())
         except Exception as exc:  # noqa: BLE001 - logged; the conversation goes on uncompacted
             debug("error", source="compaction", error=str(exc)[:500])
             self.compact_at = context_chars(self.chat_ctx) + self.compact_chars // 2
@@ -771,8 +872,22 @@ class Voicebot(Agent):
             self.compacting = False
 
     @function_tool()
+    async def recall(self, context: RunContext, about: str) -> str:
+        """Bring up what you already know about the user that bears on something: their preferences,
+        corrections, decisions, names, project facts and unfinished requests, from your stored memories and
+        past conversations. Use it when a topic, person or project comes up that the user may have told you
+        about before, or when you are unsure what they prefer. It is your own memory: use what it brings up
+        without reading it out.
+
+        Args:
+            about: What to remember about, like "how the user wants replies to sound" or "the zana release".
+        """
+        briefing = await self.recall_for(about, "tool")
+        return (briefing or "Nothing stored bears on that.") + SAY
+
+    @function_tool()
     async def search_conversations(self, context: RunContext, words: str) -> str:
-        """Search the transcript of every conversation (everything heard and said, with dates) for words.
+        """Search the retained transcript across conversations (everything heard and said, with dates) for words.
         Use it when the user asks what was said or done before, or for anything from earlier that is no
         longer in front of you (older turns of this conversation are compacted into a summary).
 
@@ -896,7 +1011,8 @@ class Voicebot(Agent):
                 return f"Couldn't press {combo}: {exc}." + SAY
             code, out = await osascript(script)
             if code != 0:
-                return f"Pressing {combo} failed: {out.strip()[:200]} (Zana may need Accessibility permission)." + SAY
+                return (f"Pressing {combo} failed: {out.strip()[:200]} (Zana may need Accessibility and "
+                        "Automation permission; check System Settings > Privacy & Security.)" + SAY)
             await asyncio.sleep(0.05)
         return f"Pressed {keys}." + SAY
 
@@ -911,6 +1027,9 @@ class Voicebot(Agent):
         if not self.terminal:
             return "AppleScript needs the Terminal Tool switch in Zana's Preferences." + SAY
         code, out = await osascript(script, timeout=60)
+        if code != 0:
+            return (f"AppleScript failed (exit code {code}): {out.strip()[:300]} (Zana may need "
+                    "Automation permission in System Settings > Privacy & Security > Automation.)" + SAY)
         return f"exit code {code}\n{out}" + SAY
 
     @function_tool()
@@ -925,7 +1044,7 @@ class Voicebot(Agent):
         Args:
             question: What you want to know about the screen, like "what error is showing".
         """
-        path = await zana("zana.screenshot")
+        path = await zana("zana.screenshot", self.conversation_id)
         if not os.path.isfile(path):
             return f"No screenshot: {path}" + SAY
         with open(path, "rb") as f:
@@ -1125,9 +1244,27 @@ class Voicebot(Agent):
             self.say_all("Goodbye. Click the orb when you need me.")
 
     @function_tool()
+    async def mute(self, context: RunContext) -> str:
+        """Mute yourself: nothing you say is heard, while you keep listening and working. Use when the user
+        asks you to mute yourself or be quiet, or before long work whose steps they don't need to hear.
+        It is not sleep: you keep answering tool results and the user. Call unmute() to talk again."""
+        self.muted = True
+        debug("mute", muted=True)
+        return "Muted. " + MUTED
+
+    @function_tool()
+    async def unmute(self, context: RunContext) -> str:
+        """Unmute yourself so the user hears you again. Call it before telling the user anything while muted,
+        like when long work is done or they ask you something."""
+        self.muted, self.spoke_muted = False, False
+        debug("mute", muted=False)
+        return "Unmuted: the user hears you again." + SAY
+
+    @function_tool()
     async def stop_listening(self, context: RunContext) -> str:
-        """Stop listening to the user. Use when they say stop listening, goodbye, be quiet, that's all, or mute me.
-        With a wake word set, sleep until they say it; otherwise their microphone is turned off."""
+        """Stop listening to the user (sleep). Use when they say stop listening, goodbye, that's all, or mute
+        me (their microphone). For muting yourself use mute(). With a wake word set, sleep until they say it;
+        otherwise their microphone is turned off."""
         if self.wake_word:
             self.go_to_sleep()
             return f"Say goodbye and that they can say {self.wake_word} when they need you." + SAY
@@ -1148,7 +1285,7 @@ class Voicebot(Agent):
         """
         if not self.terminal:
             return "The terminal is off; the user can turn on Terminal Tool in Zana's Preferences." + SAY
-        job = await JOBS.start(command)
+        job = await self.jobs.start(command)
         if isinstance(job, str):
             return job + SAY
         done, _ = await asyncio.wait({job.task}, timeout=FAST)
@@ -1174,7 +1311,7 @@ class Voicebot(Agent):
         Args:
             job: The job number run_terminal gave you.
         """
-        found = JOBS.get(job)
+        found = self.jobs.get(job)
         return (found.summary(lines=40) if found else f"There is no job {job}.") + SAY
 
     @function_tool()
@@ -1184,7 +1321,7 @@ class Voicebot(Agent):
         Args:
             job: The job number.
         """
-        found = JOBS.get(job)
+        found = self.jobs.get(job)
         if not found:
             return f"There is no job {job}." + SAY
         found.stop(quiet=True)
@@ -1194,7 +1331,7 @@ class Voicebot(Agent):
     @function_tool()
     async def list_jobs(self, context: RunContext) -> str:
         """List terminal jobs from this conversation with their status."""
-        return ("\n".join(j.summary(lines=0) for j in JOBS.jobs.values()) or "No terminal jobs.") + SAY
+        return ("\n".join(j.summary(lines=0) for j in self.jobs.jobs.values()) or "No terminal jobs.") + SAY
 
     # ---------- Zana updates ----------
 
@@ -1319,22 +1456,14 @@ class Voicebot(Agent):
             self.say_all(f"Zana restarted, but it's still {now}, so the update didn't take.")
 
 
-JOBS = Jobs(HOME, TERMINAL_TIMEOUT)
-
-
-def stop_jobs(reason: str) -> list[int]:
-    """Stop jobs before a conversation or supervised Voicebot process shutdown."""
-    stopped = JOBS.stop_all()
-    if stopped:
-        debug("job", action="stopped", reason=reason, ids=stopped)
-    return stopped
-
-
 server = AgentServer(port=0, num_idle_processes=1, load_threshold=float("inf"))
 
 
 def prewarm(proc: JobProcess):
-    proc.userdata["vad"] = silero.VAD.load()
+    # CI drives typed turns through the same session, so it does not need to
+    # download or initialize the local speech detector. Production keeps the
+    # real VAD prewarm unchanged.
+    proc.userdata["vad"] = None if os.getenv("VOICEBOT_TEST_MODE") == "1" else silero.VAD.load()
 
 
 server.setup_fnc = prewarm
@@ -1345,18 +1474,28 @@ async def entrypoint(ctx: agents.JobContext):
     # The room connects in session.start below; look the participant up only when publishing.
     orb = OrbState(lambda attributes: ctx.room.local_participant.set_attributes(attributes))
     ctx.add_shutdown_callback(orb.close)
+    conversation_id = uuid.uuid4().hex
+    config = read_json("config.json")
+    retention_days = normalize_retention_days(config.get("transcript_retention_days"))
+    TRANSCRIPT.retention_days = retention_days
+    TRANSCRIPT.prune_old(retention_days)
+    jobs = Jobs(HOME, TERMINAL_TIMEOUT, conversation_id)
 
     def publish(kind, **data):
         payload = json.dumps({"kind": kind, "t": time.time(), **data}, default=str).encode()
         asyncio.create_task(ctx.room.local_participant.publish_data(payload, reliable=True, topic="events"))
 
-    agent = Voicebot(read_json("config.json"), publish)
+    agent = Voicebot(config, publish, jobs=jobs, conversation_id=conversation_id)
+
+    async def drain_conversation():
+        await agent.jobs.cleanup()
+        remove_conversation_screenshot(HOME, agent.conversation_id)
+
+    # Shutdown and session close both await this one drain, so neither returns before the files are gone.
+    cleanup_conversation = shared_once(drain_conversation)
+    ctx.add_shutdown_callback(cleanup_conversation)
     await agent.load_mcp()
 
-    async def stop_jobs_on_shutdown():
-        stop_jobs("Voicebot process shutdown or recovery")
-
-    ctx.add_shutdown_callback(stop_jobs_on_shutdown)
     # With a voice print set up, only that voice interrupts (maybe_barge_in): the built-in rule, where any speech
     # pauses Voicebot and cuts the reply and its remaining tool steps, is off, and audio heard while Voicebot
     # talks still reaches speech-to-text. "interrupt": "anyone" in config.json keeps the built-in rule.
@@ -1469,9 +1608,9 @@ async def entrypoint(ctx: agents.JobContext):
 
     @session.on("close")
     def _on_close(_ev):
-        stop_jobs("conversation close")
         if agent.watch:
             agent.watch.cancel()
+        asyncio.create_task(cleanup_conversation())
         asyncio.create_task(orb.close())
 
     async def on_text(sess: AgentSession, ev) -> None:
@@ -1513,4 +1652,5 @@ async def entrypoint(ctx: agents.JobContext):
 
 
 if __name__ == "__main__":
+    sweep_crash_leftovers(HOME)
     agents.cli.run_app(server)

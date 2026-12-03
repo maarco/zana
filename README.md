@@ -25,7 +25,9 @@ installation, usage, status, or troubleshooting are historical. Use
   Terminal Tool is off by default; MCP servers can be configured separately.
 - **Local transcript**: Voicebot saves everything it hears and says in
   `~/Library/Application Support/Zana/voicebot/transcript.md`, including while a
-  configured wake word has it asleep.
+  configured wake word has it asleep. Dated lines older than the 30-day default
+  are pruned at conversation start, and Preferences > Voicebot can clear it or
+  change retention.
 - **No usage analytics**: Settings stay local; transcript text and tool data
   are sent only to the model endpoint when used for a request.
 
@@ -33,8 +35,8 @@ installation, usage, status, or troubleshooting are historical. Use
 
 - **macOS**: 13 Ventura or newer recommended
 - **Processor**: Apple silicon only (M-series)
-- **RAM**: 8GB minimum (16GB recommended for larger Whisper models)
-- **Storage**: ~2GB for app + Whisper models
+- **RAM**: 8GB minimum (16GB recommended for local speech models)
+- **Storage**: at least 10GB free for the first Voicebot setup
 
 ## Installation
 
@@ -107,6 +109,13 @@ Grant access in System Settings > Privacy & Security > Accessibility
 2. Click the **lock icon** and authenticate
 3. Find **Zana-app** in the list and toggle it **ON**
 4. Restart Zana
+
+The onboarding permission screen also checks Screen Recording and Automation.
+Screen Recording is only needed for the Voicebot screen tool; if a screenshot
+fails, return to that screen and use its **Open Settings** action, then retry
+after allowing Zana. Automation is requested the first time Voicebot types,
+pastes, or runs an AppleScript; if it was denied, enable Zana under **System
+Settings** > **Privacy & Security** > **Automation** and retry without relaunching.
 
 ### 2. Download Whisper Model
 
@@ -233,6 +242,12 @@ Zana
 ### "Accessibility permissions not granted"
 
 **Fix:** Grant access in System Settings > Privacy & Security > Accessibility
+
+### Screen capture or AppleScript permission errors
+
+Use the onboarding **Open Settings** action for Screen Recording, or enable Zana
+under System Settings > Privacy & Security > Automation for typing, pasting, and
+AppleScript actions. Return to the app and retry; a relaunch is not required.
 
 ### Fn key not working
 

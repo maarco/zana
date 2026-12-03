@@ -586,13 +586,20 @@ fn main() {
             // Onboarding commands
             commands::is_first_run,
             commands::check_accessibility_permission,
+            commands::check_screen_recording_permission,
+            commands::check_automation_permission,
             commands::open_accessibility_settings,
+            commands::open_screen_recording_settings,
+            commands::open_automation_settings,
             commands::open_microphone_settings,
             commands::open_preferences_window,
             commands::mark_onboarding_complete,
             commands::complete_onboarding_and_restart,
             // Diagnostics
             commands::run_diagnostics,
+            // Data cleanup
+            commands::get_zana_data_inventory,
+            commands::remove_all_zana_data,
             // Settings
             commands::set_orb_style,
             commands::get_orb_style,
@@ -606,17 +613,20 @@ fn main() {
             commands::set_voicebot_wake_word,
             commands::set_voicebot_voice,
             commands::set_voicebot_fillers,
+            commands::set_voicebot_transcript_retention_days,
             commands::set_voicebot_setting,
             commands::voicebot_self_settings,
             commands::voicebot_screenshot,
             commands::save_voicebot_prompt,
             commands::save_voicebot_mcp,
             commands::voicebot_status,
+            commands::retry_voicebot,
             commands::voicebot_join,
             commands::voicebot_screen_context,
             commands::open_voicebot_folder,
             commands::voicebot_debug_tail,
             commands::clear_voicebot_voiceprint,
+            commands::clear_voicebot_transcript,
             commands::clear_voicebot_debug,
             open_voicebot_debug,
             voicebot_paste,
@@ -1347,7 +1357,9 @@ fn stop_recording(app: &tauri::AppHandle) {
                             }
 
                             if !final_text.trim().is_empty() {
-                                paste_text(&final_text);
+                                if let Err(error) = paste_text(&final_text) {
+                                    log::error!("Paste failed: {error}");
+                                }
                             }
                         }
                     } else {
@@ -1389,7 +1401,9 @@ fn start_voicebot(app: &tauri::AppHandle, settings: &Zana_app::state::Settings) 
         log::error!("Voicebot config could not be written: {e}");
     }
     log::info!("Voicebot mode on; code in {}", code.display());
-    Zana_app::voicebot::start(code);
+    if let Err(e) = Zana_app::voicebot::start(code) {
+        log::error!("Could not start Voicebot: {e}");
+    }
     #[cfg(target_os = "macos")]
     if let Err(e) = create_voicebot_debug_panel(app) {
         log::error!("The Voicebot Debug panel could not be created: {e}");
@@ -1520,8 +1534,7 @@ static VOICEBOT_DEBUG_PANEL: StdMutex<Option<tauri_nspanel::PanelHandle<tauri::W
 fn voicebot_paste(text: String) -> Result<(), String> {
     #[cfg(target_os = "macos")]
     {
-        paste_text(&text);
-        Ok(())
+        paste_text(&text)
     }
     #[cfg(not(target_os = "macos"))]
     {
@@ -1544,29 +1557,43 @@ fn voicebot_dictation(app: &tauri::AppHandle, active: bool) {
 /// Paste text to active input using clipboard + Cmd+V
 /// Transcription stays in clipboard (not restored to original)
 #[cfg(target_os = "macos")]
-fn paste_text(text: &str) {
+fn paste_text(text: &str) -> Result<(), String> {
     use arboard::Clipboard;
 
     log::info!("Pasting {} chars", text.len());
 
     // Set text to clipboard (keeps transcription available even if paste fails)
-    if let Ok(mut clipboard) = Clipboard::new() {
-        if clipboard.set_text(text).is_err() {
-            log::error!("Failed to set clipboard");
-            return;
-        }
-    }
+    let mut clipboard =
+        Clipboard::new().map_err(|error| format!("Failed to access clipboard: {error}"))?;
+    clipboard
+        .set_text(text)
+        .map_err(|error| format!("Failed to set clipboard: {error}"))?;
 
     // Small delay
     std::thread::sleep(std::time::Duration::from_millis(50));
 
     // Simulate Cmd+V using AppleScript
     let script = r#"tell application "System Events" to keystroke "v" using command down"#;
-    let _ = std::process::Command::new("osascript")
+    let output = std::process::Command::new("osascript")
         .args(["-e", script])
-        .output();
+        .output()
+        .map_err(|error| format!("Failed to run osascript: {error}"))?;
+
+    if !output.status.success() {
+        let detail = String::from_utf8_lossy(&output.stderr);
+        let detail = detail.trim();
+        return Err(format!(
+            "Apple Events permission is required to paste. Open Settings > Privacy & Security > Automation and allow Zana to control System Events{}",
+            if detail.is_empty() {
+                ".".to_string()
+            } else {
+                format!(": {detail}")
+            }
+        ));
+    }
 
     // Transcription stays in clipboard - user can paste again if needed
+    Ok(())
 }
 
 // =============================================================================

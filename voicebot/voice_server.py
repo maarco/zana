@@ -3,7 +3,12 @@
 POST /v1/audio/transcriptions  -> NVIDIA Parakeet (parakeet-mlx, Apple Silicon)
 POST /v1/audio/speech          -> Microsoft VibeVoice-Realtime-0.5B (streams raw 24 kHz s16le PCM)
 """
-import asyncio, copy, os, re, tempfile, threading, time, logging
+import copy
+import logging
+import os
+import tempfile
+import threading
+import time
 from concurrent.futures import ThreadPoolExecutor
 
 import numpy as np
@@ -13,6 +18,7 @@ from fastapi.responses import JSONResponse, StreamingResponse, PlainTextResponse
 from pydantic import BaseModel
 
 from port_reporting import report_bound_port
+from startup_retry import retry_startup
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 VOICEBOT_HOME = os.path.expanduser(os.getenv("VOICEBOT_HOME", os.path.join(HERE, ".home")))
@@ -23,10 +29,12 @@ PARAKEET_MODEL = os.getenv("PARAKEET_MODEL", "mlx-community/parakeet-tdt-0.6b-v3
 STOCK_VOICES = os.path.join(VOICEBOT_HOME, "voices", "stock")  # downloaded by Zana on first start
 CUSTOM_VOICES = os.path.join(VOICEBOT_HOME, "voices", "custom")  # extra .pt voice prompts you add
 
-from vibevoice.modular.modeling_vibevoice_streaming_inference import VibeVoiceStreamingForConditionalGenerationInference
-from vibevoice.processor.vibevoice_streaming_processor import VibeVoiceStreamingProcessor
-from vibevoice.modular.streamer import AudioStreamer
-from generation_health import GenerationHealth
+from vibevoice.modular.modeling_vibevoice_streaming_inference import (  # noqa: E402
+    VibeVoiceStreamingForConditionalGenerationInference,
+)
+from vibevoice.processor.vibevoice_streaming_processor import VibeVoiceStreamingProcessor  # noqa: E402
+from vibevoice.modular.streamer import AudioStreamer  # noqa: E402
+from generation_health import GenerationHealth  # noqa: E402
 
 log = logging.getLogger("voice_server")
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
@@ -119,16 +127,27 @@ def _tts_generate(text, voice, streamer, stop=None):
 
 app = FastAPI()
 
-@app.on_event("startup")
-def startup():
-    mlx_pool.submit(_load_parakeet).result()
-    _load_vibevoice()
+def _load_and_warm():
+    if "model" not in _stt:
+        mlx_pool.submit(_load_parakeet).result()
+    if "model" not in _tts:
+        _load_vibevoice()
     # warm up both models
     s = AudioStreamer(batch_size=1)
     threading.Thread(target=_tts_generate, args=("Hello there.", VIBEVOICE_VOICE, s), daemon=True).start()
     while s.audio_queues[0].get() is not None:
         pass
     log.info("Warm-up complete, ready.")
+
+
+def _report_startup_retry(delay, attempt, error):
+    log.warning("Speech model startup failed (%s); retrying in %ss (attempt %s)",
+                error, delay, attempt)
+
+
+@app.on_event("startup")
+def startup():
+    retry_startup(_load_and_warm, on_retry=_report_startup_retry)
 
 @app.get("/health")
 def health():

@@ -1,0 +1,1 @@
+Remove All Zana Data now reports a partial move, listing the locations already in the Trash instead of saying nothing was removed. The first Voicebot start after upgrading moves Zana's exact model folders out of the shared Hugging Face cache so they are not downloaded again; shared caches are never removed automatically.
