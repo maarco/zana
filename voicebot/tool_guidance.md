@@ -34,9 +34,11 @@ an edit.
   from stored memories and past conversations. Recall also runs on its own on
   the first turn after the user was idle and after compaction; use what it
   brings up without reading it out.
-- `search_conversations(words)`: search the always-on transcript across
+- `search_conversations(words)`: search the locally retained transcript across
   conversations, including dates. Use for older or compacted conversation
-  details, and summarize rather than reading unrelated private content aloud.
+  details within the retention window, and summarize rather than reading
+  unrelated private content aloud. The user can change retention or clear the
+  transcript in Preferences > Voicebot.
 - `list_mcp_servers()`: report configured MCP servers and tool counts.
 - `reload_mcp_servers()`: restart configured MCP servers and load their current
   tools after configuration changes.
