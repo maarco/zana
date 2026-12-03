@@ -252,7 +252,7 @@ class MoreTextToolCallTest(unittest.TestCase):
         split.feed("<tool_call>x")
         while not split.done:
             split.feed("</function>\n")
-        self.assertLess(len(split.held), 9000)
+        self.assertLess(len(split.held), 21000)
 
     def test_holds_back_tool_call_text_even_when_a_marker_is_cut_off(self):
         split = ToolCallText()

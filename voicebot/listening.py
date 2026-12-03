@@ -27,7 +27,7 @@ TOOL_CALL_MARKERS = ("<|tool_call", "<tool_call", "<function=", "<｜DSML｜")
 # Where written-out tool calls are complete: the rest of the stream is not read (DeepSeek can loop on
 # "</function>" after its DSML block for a minute, and the reply cannot be interrupted meanwhile).
 TOOL_CALL_END = re.compile(r"</｜DSML｜\s*\w*calls>")  # function_calls, or " calls" as deepseek-flash sends it
-MAX_HELD = 8000  # characters of written-out tool calls before the stream is cut off as runaway
+MAX_HELD = 20000  # characters of written-out tool calls before the stream is cut off as runaway
 
 
 def _arg_value(text: str):

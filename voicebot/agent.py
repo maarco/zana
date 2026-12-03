@@ -490,12 +490,12 @@ class Voicebot(Agent):
         step_text = ""  # what the model itself wrote in this step, to keep the description from repeating it
         stream = Agent.default.llm_node(self, chat_ctx, shown, model_settings)
         async for chunk in stream:
-            if split.done:  # the written-out calls are complete; a runaway tail would hold the reply
-                await stream.aclose()
-                break
             delta = getattr(chunk, "delta", None)
             if delta is not None and delta.content:
                 delta.content = split.feed(delta.content) or None
+                if split.done:  # the written-out calls are complete; a runaway tail would hold the reply
+                    await stream.aclose()
+                    break
                 step_text += delta.content or ""
                 if not delta.content and not delta.tool_calls:
                     continue
