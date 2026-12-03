@@ -891,7 +891,12 @@ var(--background);
         document.getElementById('zana-data-inventory').textContent = `Moved ${result.moved.length} Zana-owned location(s) to the Trash. Zana is closing.`;
       } catch (e) {
         button.disabled = false;
-        document.getElementById('zana-data-inventory').textContent = `Nothing was removed: ${e}`;
+        // Rust returns { message, moved }; a failure before the command runs arrives as a plain string.
+        const failure = typeof e === 'string' ? { message: e, moved: [] } : e;
+        const moved = failure.moved || [];
+        document.getElementById('zana-data-inventory').textContent = moved.length
+          ? `Partly removed. Moved to Trash: ${moved.join(', ')}. Stopped on an error, and everything else is still in place. Error: ${failure.message}`
+          : `Nothing was removed: ${failure.message}`;
       }
     });
 

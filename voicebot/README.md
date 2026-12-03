@@ -49,10 +49,11 @@ Current tool help is bundled with the app in `tool_guidance.md` and is placed be
 Each terminal job log is capped at 5 MB. Searching the transcript scans bounded
 chunks on a worker thread so a large transcript does not delay Voicebot replies.
 
-Older Zana versions could use the shared `~/.cache/huggingface/` and
-`~/Library/Caches/uv/` locations. They may be used by other applications, so
-Preferences cleanup leaves them in place. Check their ownership before removing
-anything there manually.
+Older Zana versions downloaded models to the shared `~/.cache/huggingface/hub/`.
+On the first start with this version, Zana moves its three exact model folders
+into `cache/huggingface/hub/`; nothing else in the shared caches moves. Zana never
+removes `~/.cache/huggingface/` or `~/Library/Caches/uv/` on its own, because other
+applications may use them. Check their ownership before removing anything there manually.
 
 Preferences > Model sets the chat model (API key, model, OpenAI-compatible API
 URL), its reasoning level and the vision model; Preferences > Voicebot sets the

@@ -77,16 +77,26 @@ On macOS, Zana's persistent, app-owned locations are:
 
 Audio request files are created briefly in macOS's temporary directory and are
 deleted after transcription. The current app scopes Hugging Face and uv to the
-Voicebot folder so it does not claim ownership of shared caches. Older Zana
-versions may have left data in `~/.cache/huggingface/` or
-`~/Library/Caches/uv/`; those locations can be shared by other applications and
-are deliberately not removed automatically.
+Voicebot folder so it does not claim ownership of shared caches.
+
+Older Zana versions downloaded models to `~/.cache/huggingface/hub/`. The first
+time Voicebot starts with this version, Zana moves only its three model folders
+from there into the Voicebot cache, so they are not downloaded again:
+`models--mlx-community--parakeet-tdt-0.6b-v3`,
+`models--microsoft--VibeVoice-Realtime-0.5B` and `models--livekit--turn-detector`.
+A folder is skipped if it is a symlink or if the Voicebot cache already has it.
+Zana moves nothing else from `~/.cache/huggingface/`, and it does not move
+`~/Library/Caches/uv/`; packages there download again if Voicebot's environment
+is rebuilt.
+
+Zana never removes `~/.cache/huggingface/` or `~/Library/Caches/uv/` on its own.
+Other applications may use them, so delete them yourself only after checking
+what else uses them.
 
 Preferences > Data & Privacy > Remove All Zana Data asks for confirmation,
 stops Zana, and moves the app-owned locations above to the user's Trash. The
-API key and transcript remain recoverable until the Trash is emptied. Shared
-legacy caches require separate, user-confirmed cleanup after checking their
-other users.
+API key and transcript remain recoverable until the Trash is emptied. If a move
+fails partway, Preferences lists the locations already in the Trash.
 
 ## Configure an answering model
 

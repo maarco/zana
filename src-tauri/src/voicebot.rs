@@ -98,6 +98,50 @@ fn set_cache_environment(command: &mut std::process::Command, home: &Path) {
         .env("UV_CACHE_DIR", &uv);
 }
 
+/// Hugging Face model folders Voicebot loads, named as the Hub stores them.
+/// Parakeet and VibeVoice come from voice_server.py; the turn detector comes
+/// from livekit-plugins-turn-detector (its HG_MODEL).
+const MODEL_FOLDERS: [&str; 3] = [
+    "models--mlx-community--parakeet-tdt-0.6b-v3",
+    "models--microsoft--VibeVoice-Realtime-0.5B",
+    "models--livekit--turn-detector",
+];
+
+/// One-time move of Voicebot's model folders from the shared Hugging Face cache
+/// into `new_hub`, so an upgrade does not download them again. Only the exact
+/// names in MODEL_FOLDERS move, and only when `new_hub` lacks them. Symlinks are
+/// never followed. Returns the folders moved. A failed move is logged, and that
+/// model downloads again.
+pub fn migrate_legacy_model_folders(legacy_hf_home: &Path, new_hub: &Path) -> Vec<String> {
+    let legacy_hub = legacy_hf_home.join("hub");
+    let mut moved = Vec::new();
+    if !is_plain_dir(legacy_hf_home) || !is_plain_dir(&legacy_hub) {
+        return moved;
+    }
+    for name in MODEL_FOLDERS {
+        let from = legacy_hub.join(name);
+        let to = new_hub.join(name);
+        if !is_plain_dir(&from) || std::fs::symlink_metadata(&to).is_ok() {
+            continue;
+        }
+        match std::fs::create_dir_all(new_hub).and_then(|()| std::fs::rename(&from, &to)) {
+            Ok(()) => {
+                log::info!("[Voicebot] moved {name} from the shared Hugging Face cache");
+                moved.push(name.to_string());
+            }
+            Err(error) => {
+                log::error!("[Voicebot] could not move {name}; it will download again: {error}")
+            }
+        }
+    }
+    moved
+}
+
+/// A real directory. A symlink is never treated as one, even when it points at one.
+fn is_plain_dir(path: &Path) -> bool {
+    std::fs::symlink_metadata(path).is_ok_and(|metadata| metadata.is_dir())
+}
+
 /// Where the agent code lives: `ZANA_VOICEBOT_DIR` for development, else the bundled resources.
 pub fn code_dir(resource_dir: Option<PathBuf>) -> PathBuf {
     std::env::var_os("ZANA_VOICEBOT_DIR")
@@ -442,6 +486,10 @@ fn run(code: &Path) -> Result<(), String> {
     std::fs::create_dir_all(&logs).map_err(|e| e.to_string())?;
     sweep_orphans(&home);
     ensure_prompt(code).map_err(|e| format!("Could not set up {}: {e}", home.display()))?;
+    // Before bootstrap or a server can download anything, move the models already on disk.
+    if let Some(legacy) = dirs::home_dir().map(|user_home| user_home.join(".cache/huggingface")) {
+        migrate_legacy_model_folders(&legacy, &huggingface_cache_dir(&home).join("hub"));
+    }
 
     let livekit = find_tool("livekit-server")
         .ok_or("livekit-server is not installed (brew install livekit)")?;
@@ -1077,6 +1125,70 @@ fn speech_health_is_ok(port: u16) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn legacy_model_folders_move_once_by_exact_name() {
+        let temp = tempfile::tempdir().unwrap();
+        let legacy_hf = temp.path().join("user/.cache/huggingface");
+        let legacy_hub = legacy_hf.join("hub");
+        let new_hub = temp.path().join("home/cache/huggingface/hub");
+        let parakeet = "models--mlx-community--parakeet-tdt-0.6b-v3";
+        let turn = "models--livekit--turn-detector";
+        std::fs::create_dir_all(legacy_hub.join(parakeet).join("blobs")).unwrap();
+        std::fs::write(legacy_hub.join(parakeet).join("blobs/weights"), "model").unwrap();
+        std::fs::create_dir_all(legacy_hub.join(turn)).unwrap();
+        std::fs::create_dir_all(new_hub.join(turn)).unwrap();
+        std::fs::create_dir_all(legacy_hub.join("models--other--shared")).unwrap();
+
+        assert_eq!(
+            migrate_legacy_model_folders(&legacy_hf, &new_hub),
+            vec![parakeet]
+        );
+        assert!(new_hub.join(parakeet).join("blobs/weights").is_file());
+        assert!(!legacy_hub.join(parakeet).exists());
+        // Already in the new cache, so the old copy stays where it is.
+        assert!(legacy_hub.join(turn).is_dir());
+        // A folder outside MODEL_FOLDERS is never touched.
+        assert!(legacy_hub.join("models--other--shared").is_dir());
+        // The next start finds nothing left to move.
+        assert!(migrate_legacy_model_folders(&legacy_hf, &new_hub).is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn legacy_model_symlinks_are_never_followed() {
+        let temp = tempfile::tempdir().unwrap();
+        let outside = temp.path().join("outside");
+        let new_hub = temp.path().join("home/cache/huggingface/hub");
+        let vibevoice = "models--microsoft--VibeVoice-Realtime-0.5B";
+        let parakeet = "models--mlx-community--parakeet-tdt-0.6b-v3";
+
+        let legacy_hf = temp.path().join("user/huggingface");
+        std::fs::create_dir_all(legacy_hf.join("hub")).unwrap();
+        std::fs::create_dir_all(outside.join(vibevoice)).unwrap();
+        std::fs::write(outside.join(vibevoice).join("keep.txt"), "outside").unwrap();
+        std::os::unix::fs::symlink(
+            outside.join(vibevoice),
+            legacy_hf.join("hub").join(vibevoice),
+        )
+        .unwrap();
+        assert!(migrate_legacy_model_folders(&legacy_hf, &new_hub).is_empty());
+        assert!(outside.join(vibevoice).join("keep.txt").exists());
+        assert!(
+            std::fs::symlink_metadata(legacy_hf.join("hub").join(vibevoice))
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
+
+        // A symlinked cache root is not followed either.
+        std::fs::create_dir_all(legacy_hf.join("hub").join(parakeet)).unwrap();
+        let linked_hf = temp.path().join("linked-huggingface");
+        std::os::unix::fs::symlink(&legacy_hf, &linked_hf).unwrap();
+        assert!(migrate_legacy_model_folders(&linked_hf, &new_hub).is_empty());
+        assert!(legacy_hf.join("hub").join(parakeet).is_dir());
+        assert!(!new_hub.exists());
+    }
 
     #[cfg(unix)]
     #[test]

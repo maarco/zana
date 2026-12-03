@@ -72,6 +72,23 @@ pub struct CleanupReport {
     pub absent: Vec<String>,
 }
 
+/// A failed cleanup. `moved` lists the roots already in the Trash when it failed,
+/// so Preferences can say what was removed and what was not.
+#[derive(Debug, Serialize)]
+pub struct CleanupError {
+    pub message: String,
+    pub moved: Vec<String>,
+}
+
+impl From<String> for CleanupError {
+    fn from(message: String) -> Self {
+        Self {
+            message,
+            moved: Vec::new(),
+        }
+    }
+}
+
 /// Build the exact roots Zana owns on the current platform.
 ///
 /// The Tauri paths are supplied by the caller so configured platform paths are
@@ -139,7 +156,17 @@ pub fn trash_dir() -> Result<PathBuf, String> {
 pub fn move_targets_to_trash(
     targets: &[OwnedTarget],
     trash_root: &Path,
-) -> Result<CleanupReport, String> {
+) -> Result<CleanupReport, CleanupError> {
+    move_targets_with(targets, trash_root, |from, to| fs::rename(from, to))
+}
+
+/// The move itself. `rename` is injected so a test can fail a later move after an
+/// earlier one has already succeeded.
+fn move_targets_with(
+    targets: &[OwnedTarget],
+    trash_root: &Path,
+    rename: impl Fn(&Path, &Path) -> std::io::Result<()>,
+) -> Result<CleanupReport, CleanupError> {
     let mut seen = BTreeSet::new();
     let mut present = Vec::new();
     let mut report = CleanupReport::default();
@@ -159,7 +186,7 @@ pub fn move_targets_to_trash(
                 report.absent.push(target.label.clone());
             }
             Err(error) => {
-                return Err(format!("could not inspect {}: {error}", target.label()));
+                return Err(format!("could not inspect {}: {error}", target.label()).into());
             }
         }
     }
@@ -172,8 +199,12 @@ pub fn move_targets_to_trash(
 
     for (target, path) in present {
         let destination = unique_destination(trash_root, &target.leaf);
-        fs::rename(&path, &destination)
-            .map_err(|error| format!("could not move {} to Trash: {error}", target.label()))?;
+        if let Err(error) = rename(&path, &destination) {
+            return Err(CleanupError {
+                message: format!("could not move {} to Trash: {error}", target.label()),
+                moved: report.moved,
+            });
+        }
         report.moved.push(target.label.clone());
     }
 
@@ -339,6 +370,41 @@ mod tests {
     }
 
     #[test]
+    fn partial_failure_lists_roots_already_in_trash() {
+        let fixture = tempdir().unwrap();
+        let first_support = fixture.path().join("first");
+        let second_support = fixture.path().join("second");
+        let trash = fixture.path().join("Trash");
+        fs::create_dir_all(first_support.join("Zana")).unwrap();
+        fs::create_dir_all(second_support.join("Zana")).unwrap();
+        let targets = [
+            OwnedTarget::child("First root", first_support.clone(), "Zana"),
+            OwnedTarget::child("Second root", second_support.clone(), "Zana"),
+        ];
+
+        // The first rename succeeds; the second fails after the first root is already in Trash.
+        let renames = std::cell::Cell::new(0);
+        let error = move_targets_with(&targets, &trash, |from, to| {
+            renames.set(renames.get() + 1);
+            if renames.get() == 2 {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::PermissionDenied,
+                    "denied",
+                ));
+            }
+            fs::rename(from, to)
+        })
+        .unwrap_err();
+
+        assert_eq!(error.moved, vec!["First root"]);
+        assert!(error
+            .message
+            .contains("could not move Second root to Trash"));
+        assert!(!first_support.join("Zana").exists());
+        assert!(second_support.join("Zana").is_dir());
+    }
+
+    #[test]
     fn inventory_uses_only_exact_zana_and_tauri_app_roots() {
         let fixture = tempdir().unwrap();
         let zana_config = fixture.path().join("Application Support");
@@ -401,7 +467,8 @@ mod tests {
         let target = OwnedTarget::child("Zana application support", support.clone(), "Zana");
         let error = move_targets_to_trash(&[target], &trash).unwrap_err();
 
-        assert!(error.contains("symlink"));
+        assert!(error.message.contains("symlink"));
+        assert!(error.moved.is_empty());
         assert!(outside.join("must-survive.txt").exists());
         assert!(support.join("Zana").exists());
         assert!(!trash.exists());
@@ -422,7 +489,8 @@ mod tests {
         let target = OwnedTarget::child("Zana application support", parent_link, "Zana");
         let error = move_targets_to_trash(&[target], &trash).unwrap_err();
 
-        assert!(error.contains("ownership parent is a symlink"));
+        assert!(error.message.contains("ownership parent is a symlink"));
+        assert!(error.moved.is_empty());
         assert!(outside.join("Zana/must-survive.txt").exists());
         assert!(!trash.exists());
     }

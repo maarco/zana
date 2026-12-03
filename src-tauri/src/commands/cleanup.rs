@@ -52,9 +52,11 @@ pub fn get_zana_data_inventory(app: tauri::AppHandle) -> Result<Vec<InventoryEnt
 pub fn remove_all_zana_data(
     app: tauri::AppHandle,
     confirmed: bool,
-) -> Result<CleanupReport, String> {
+) -> Result<CleanupReport, cleanup::CleanupError> {
     if !confirmed {
-        return Err("Remove All Zana Data requires explicit confirmation".to_string());
+        return Err("Remove All Zana Data requires explicit confirmation"
+            .to_string()
+            .into());
     }
 
     let targets = targets_for_app(&app)?;
