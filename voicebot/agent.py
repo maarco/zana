@@ -1367,6 +1367,7 @@ async def entrypoint(ctx: agents.JobContext):
 
     ctx.add_shutdown_callback(cleanup_conversation)
     await agent.load_mcp()
+
     # With a voice print set up, only that voice interrupts (maybe_barge_in): the built-in rule, where any speech
     # pauses Voicebot and cuts the reply and its remaining tool steps, is off, and audio heard while Voicebot
     # talks still reaches speech-to-text. "interrupt": "anyone" in config.json keeps the built-in rule.
@@ -1396,7 +1397,13 @@ async def entrypoint(ctx: agents.JobContext):
         # local speech models can stall when the computer is busy; speak late rather than drop the reply
         conn_options=SessionConnectOptions(stt_conn_options=APIConnectOptions(timeout=45),
                                            tts_conn_options=APIConnectOptions(timeout=45)),
-        turn_handling={"turn_detection": inference.TurnDetector(version="v1-mini"), "interruption": interruption},
+        turn_handling={
+            "turn_detection": inference.TurnDetector(version="v1-mini"),
+            # #74: a fixed half second ended the user's turn mid-sentence when they paused to breathe, and the
+            # last words never reached speech-to-text. Dynamic endpointing waits longer after real speech.
+            "endpointing": {"mode": "dynamic", "min_delay": 0.7, "max_delay": 4.0, "alpha": 0.9},
+            "interruption": interruption,
+        },
     )
 
     @session.on("tool_execution_updated")
