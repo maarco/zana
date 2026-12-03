@@ -50,6 +50,13 @@ class MuteTest(unittest.TestCase):
         self.assertEqual(asyncio.run(spoken()), [])
         self.assertTrue(bot.spoke_muted)
 
+    def test_sleep_clears_mute(self):
+        bot = self.bot(muted=True)
+        bot.wake_word, bot.publish = "Carter", lambda *a, **k: None
+        with patch.object(agent_module.TRANSCRIPT, "mark_read"):
+            bot.go_to_sleep()
+        self.assertFalse(bot.muted)
+
     def test_told_only_after_trying_to_talk_while_muted(self):
         seen = []
 

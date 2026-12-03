@@ -346,6 +346,7 @@ class Voicebot(Agent):
     def go_to_sleep(self) -> None:
         debug("sleep", wake_word=self.wake_word)
         self.asleep = True
+        self.muted = self.spoke_muted = False  # waking with the wake word should be heard
         TRANSCRIPT.mark_read()
         self.publish("sleep", asleep=True, wake_word=self.wake_word)
 
