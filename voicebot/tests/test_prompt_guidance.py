@@ -320,7 +320,7 @@ class PromptGuidanceTest(unittest.TestCase):
                     for dec in node.decorator_list)
         ]
         guidance = prompt_guidance.load_app_tool_guidance(ROOT)
-        self.assertEqual(len(tools), 28)
+        self.assertEqual(len(tools), 29)
         for name in tools:
             with self.subTest(tool=name):
                 self.assertIn(f"`{name}(", guidance)
