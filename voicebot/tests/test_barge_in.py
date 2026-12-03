@@ -42,10 +42,24 @@ class FakeSpeech:
         return self.finished
 
 
+class FakeAudio:
+    can_pause = True
+
+    def __init__(self):
+        self.events = []
+
+    def pause(self):
+        self.events.append("pause")
+
+    def resume(self):
+        self.events.append("resume")
+
+
 class FakeSession:
     def __init__(self, replying=True):
         self.user_state, self.interrupts = "speaking", []
         self.current_speech = FakeSpeech() if replying else None
+        self.output = type("Output", (), {"audio": FakeAudio()})()
 
     def interrupt(self, force=False):
         self.interrupts.append(force)
@@ -144,6 +158,29 @@ class BargeInTest(unittest.TestCase):
             bot.voice_gated, bot.updating = gated, updating
             bot.maybe_barge_in()
             self.assertFalse(bot.barging, (replying, gated, updating))
+
+    def short_then_full(self, short, full, ends_after):
+        """Scores `short` on clips under SHORT_TURN and `full` from there, like the real voice print."""
+        bot, session = self.bot(score=0, ends_after=ends_after)
+        bot.voiceprint.score_and_embedding = lambda audio: (
+            (full if len(audio) / agent_module.RATE >= agent_module.SHORT_TURN else short),
+            None, len(audio) / agent_module.RATE)
+        self.run_check(bot)
+        return session
+
+    def test_a_short_lucky_match_from_a_tv_pauses_then_resumes(self):
+        session = self.short_then_full(short=0.31, full=0.2, ends_after=10_000)  # #75: TV scored 0.31 on 1 s
+        self.assertEqual(session.interrupts, [])
+        self.assertEqual(session.output.audio.events, ["pause", "resume"])
+
+    def test_the_user_talking_on_is_confirmed_then_cuts(self):
+        session = self.short_then_full(short=0.31, full=0.6, ends_after=10_000)
+        self.assertEqual(session.interrupts, [True])
+        self.assertEqual(session.output.audio.events, ["pause"])
+
+    def test_a_short_word_from_the_user_still_cuts(self):
+        session = self.short_then_full(short=0.31, full=0.6, ends_after=5)  # "stop", 1 s
+        self.assertEqual(session.interrupts, [True])
 
     def test_checking_stops_when_the_reply_ends(self):
         bot, session = self.bot(score=0.1, ends_after=10_000)
