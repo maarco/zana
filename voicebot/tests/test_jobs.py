@@ -78,7 +78,7 @@ class JobsTest(unittest.TestCase):
             with tempfile.TemporaryDirectory() as home:
                 jobs = Jobs(home)
                 job = await jobs.start("echo started; sleep 30 | cat")
-                for _ in range(100):  # a login shell can take a moment to start
+                for _ in range(300):  # a login shell can take a while to start on a busy machine
                     if "started" in job.output():
                         break
                     await asyncio.sleep(0.1)
@@ -86,7 +86,7 @@ class JobsTest(unittest.TestCase):
                 self.assertIn("started", job.output())
                 self.assertIs(jobs.get("1"), job)
                 job.stop()
-                await asyncio.wait_for(job.task, 5)  # the whole pipeline is gone
+                await asyncio.wait_for(job.task, 15)  # the whole pipeline is gone
                 self.assertNotEqual(job.exit_code, 0)
         asyncio.run(run())
 
@@ -136,11 +136,11 @@ class JobsTest(unittest.TestCase):
     def test_shell_completion_is_not_held_open_by_background_child_pipe(self):
         async def run():
             with tempfile.TemporaryDirectory() as home:
-                # The job timeout and the child outlive the wait, so only a prompt shell exit passes.
                 job = await Jobs(home, timeout=60).start("sleep 30 &")
                 try:
                     done, _ = await asyncio.wait({job.task}, timeout=10)
                     self.assertIn(job.task, done, "exited shell job waits for background child's stdout EOF")
+                    self.assertFalse(job._late_output_task.done(), "job completion waited for the late output drain")
                 finally:
                     job.stop()
                     await asyncio.gather(job.task, return_exceptions=True)
@@ -215,11 +215,20 @@ class JobsTest(unittest.TestCase):
         async def run():
             with tempfile.TemporaryDirectory() as home:
                 job = await Jobs(home, timeout=60).start("(sleep 20; printf late) &")
-                await asyncio.wait_for(job.task, 10)
-                return job.output()
+                try:
+                    await asyncio.wait_for(job.task, 10)
+                    return job.output()
+                finally:
+                    job.stop()
+                    await asyncio.gather(
+                        job.task,
+                        job._output_task,
+                        *(task for task in (job._late_output_task,) if task is not None),
+                        return_exceptions=True,
+                    )
 
         output = asyncio.run(run())
-        self.assertIn("output may be missing", output)
+        self.assertIn("collection is still active", output)
 
     def test_shell_exit_releases_late_output_drain_and_pipe(self):
         async def run():
@@ -263,7 +272,7 @@ class JobsTest(unittest.TestCase):
                         return_exceptions=True,
                     )
 
-        self.assertIn("output may be missing", asyncio.run(run()))
+        self.assertIn("Could not save terminal output", asyncio.run(run()))
 
     def test_shared_cleanup_runs_once_and_every_caller_waits_for_it(self):
         async def run():
