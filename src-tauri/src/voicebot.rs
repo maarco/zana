@@ -32,6 +32,12 @@ const RETRY_DELAYS_SECS: [u64; 6] = [1, 2, 4, 8, 15, 30];
 const GIB: u64 = 1024 * 1024 * 1024;
 #[cfg(unix)]
 const REQUIRED_FREE_SPACE_BYTES: u64 = 10 * GIB;
+// Hugging Face ids, the defaults from voice_server.py. ponytail: env overrides of these ids are not read here.
+#[cfg(unix)]
+const SPEECH_MODELS: [&str; 2] = [
+    "microsoft/VibeVoice-Realtime-0.5B",
+    "mlx-community/parakeet-tdt-0.6b-v3",
+];
 #[cfg(unix)]
 const APPLE_SILICON_ARCH: &str = "aarch64";
 #[cfg(unix)]
@@ -475,6 +481,8 @@ fn run(code: &Path) -> Result<(), String> {
     );
     let livekit = find_tool("livekit-server")
         .ok_or("livekit-server is not installed (brew install livekit)")?;
+    // Decided before bootstrap installs the venv; the speech-model check below uses it.
+    let pending = downloads_pending(home.join("venv/bin/python").is_file(), &hf_hub_cache());
     let python = bootstrap(code, &home, &logs)?;
     fetch_voices(&home)?;
 
@@ -507,7 +515,9 @@ fn run(code: &Path) -> Result<(), String> {
         std::net::TcpStream::connect(("127.0.0.1", lk_port)).is_ok()
     })?;
 
-    check_free_space(&home, "the local speech models")?;
+    if pending {
+        check_free_space(&home, "the local speech models")?;
+    }
     set_progress(
         "loading",
         SETUP_STEPS,
@@ -834,7 +844,13 @@ where
             }
         }
     }
-    operation().map_err(|(RetryError::Fatal(error) | RetryError::Transient(error))| error)
+    operation().map_err(|e| match e {
+        RetryError::Fatal(error) => error,
+        RetryError::Transient(error) => format!(
+            "{error} after {}s of retries; press Retry to try again",
+            RETRY_DELAYS_SECS.iter().sum::<u64>()
+        ),
+    })
 }
 
 #[cfg(unix)]
@@ -856,9 +872,10 @@ fn available_space(path: &Path) -> Result<u64, String> {
     }
     // SAFETY: statvfs initialized `stats` when it returned success.
     let stats = unsafe { stats.assume_init() };
-    // The field widths differ by platform (u32 block counts on macOS, u64 on Linux).
+    // f_bavail is u32 on macOS and u64 on Linux, so the cast is only redundant on Linux.
     #[allow(clippy::unnecessary_cast)]
-    Ok((stats.f_bavail as u64).saturating_mul(stats.f_frsize as u64))
+    let blocks = stats.f_bavail as u64;
+    Ok(blocks.saturating_mul(stats.f_frsize))
 }
 
 #[cfg(unix)]
@@ -884,6 +901,31 @@ fn check_free_space(home: &Path, operation: &str) -> Result<(), String> {
         return Err(error);
     }
     Ok(())
+}
+
+/// Hugging Face hub cache, resolved the way huggingface_hub does it.
+#[cfg(unix)]
+fn hf_hub_cache() -> PathBuf {
+    std::env::var_os("HF_HUB_CACHE")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HF_HOME").map(|home| PathBuf::from(home).join("hub")))
+        .or_else(|| {
+            std::env::var_os("XDG_CACHE_HOME")
+                .map(|cache| PathBuf::from(cache).join("huggingface/hub"))
+        })
+        .or_else(|| dirs::home_dir().map(|home| home.join(".cache/huggingface/hub")))
+        .unwrap_or_default()
+}
+
+/// A download is pending when the venv is missing or a speech model has no cached snapshot.
+#[cfg(unix)]
+fn downloads_pending(venv_present: bool, hub: &Path) -> bool {
+    let missing = |repo: &&str| {
+        !hub.join(format!("models--{}", repo.replace('/', "--")))
+            .join("snapshots")
+            .is_dir()
+    };
+    !venv_present || SPEECH_MODELS.iter().any(missing)
 }
 
 #[cfg(unix)]
@@ -1349,6 +1391,25 @@ mod tests {
         assert!(error.contains("Free space and retry"));
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn free_space_is_checked_only_when_a_download_is_pending() {
+        let hub = tempfile::tempdir().unwrap();
+        let cache = |repo: &str| {
+            let snapshots = hub
+                .path()
+                .join(format!("models--{}", repo.replace('/', "--")))
+                .join("snapshots");
+            std::fs::create_dir_all(snapshots).unwrap();
+        };
+        assert!(downloads_pending(false, hub.path()));
+        assert!(downloads_pending(true, hub.path()));
+        cache(SPEECH_MODELS[0]);
+        assert!(downloads_pending(true, hub.path()));
+        cache(SPEECH_MODELS[1]);
+        assert!(!downloads_pending(true, hub.path()));
+    }
+
     #[test]
     fn transient_setup_failures_retry_with_capped_backoff() {
         let mut attempts = 0;
@@ -1369,6 +1430,25 @@ mod tests {
         assert_eq!(result, Ok(()));
         assert_eq!(attempts, 3);
         assert_eq!(delays, vec![1, 2]);
+    }
+
+    #[test]
+    fn exhausted_retries_say_retry_is_possible() {
+        let mut attempts = 0;
+        let result: Result<(), String> = retry_with_backoff(
+            || {
+                attempts += 1;
+                Err(RetryError::Transient("network unavailable".into()))
+            },
+            |_, _, _| {},
+            |_| {},
+        );
+        let total: u64 = RETRY_DELAYS_SECS.iter().sum();
+        let error = result.unwrap_err();
+        assert_eq!(attempts, RETRY_DELAYS_SECS.len() + 1);
+        assert!(error.starts_with("network unavailable"));
+        assert!(error.contains(&format!("{total}s of retries")));
+        assert!(error.contains("press Retry to try again"));
     }
 
     #[cfg(unix)]
