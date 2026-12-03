@@ -90,6 +90,8 @@ MAX_PROMPT_HISTORY = 20
 _DEBUG_LOG_LOCK = threading.Lock()
 SAY = "\n(Now answer concisely in plain spoken words.)"
 RECALL_IDLE_MINUTES = 10
+RECALL_SECONDS = 8.0  # tool and compaction recall: nobody is waiting on a reply
+IDLE_RECALL_SECONDS = 3.0  # recall on a live turn holds the reply, so it gives up sooner
 RECALLED = "What you remember that bears on this (from your recall; use it, never read it out):\n"
 MIN_VOICE_CHECK = int(0.5 * RATE)  # shorter turns are not checked against the voice print
 # Every tool, as the model sees it, gets this required field; its text is spoken while the tool runs.
@@ -565,11 +567,11 @@ class Voicebot(Agent):
         notes = self.feature_notes(heard) if extra is not None else ""
         if notes:
             turn_ctx.add_message(role="system", content="Context for this turn (live state and how-to):\n" + notes)
-        if extra is not None and idle and (briefing := await self.recall_for(heard, "idle")):
-            turn_ctx.add_message(role="system", content=RECALLED + briefing)
         if extra is None:
             raise StopResponse()
-        self.play_filler()
+        self.play_filler()  # first, so the user hears Voicebot is on it while recall runs
+        if idle and (briefing := await self.recall_for(heard, "idle", timeout=IDLE_RECALL_SECONDS)):
+            turn_ctx.add_message(role="system", content=RECALLED + briefing)
         if extra:
             new_message.content.append(extra)
 
@@ -741,12 +743,11 @@ class Voicebot(Agent):
         what it brings up stays in the instructions until the next compaction."""
         try:
             self.recalled = await self.recall_for(self.summary[-2000:] + "\n" + self.last_user_text, "compaction")
-            if self.recalled:
-                await self.update_instructions(self.full_instructions())
+            await self.update_instructions(self.full_instructions())  # also drops an older, now stale briefing
         except RuntimeError:
             pass  # the conversation is closing
 
-    async def recall_for(self, now: str, trigger: str) -> str:
+    async def recall_for(self, now: str, trigger: str, timeout: float = RECALL_SECONDS) -> str:
         """What recall brings up about `now` (recall.py), using the chat model; "" when nothing."""
         async def ask(system: str, user: str) -> str:
             ctx = llm.ChatContext.empty()
@@ -760,7 +761,7 @@ class Voicebot(Agent):
             return reply
         started = time.time()
         try:
-            briefing = await recall_memories(ask, now, read_memories(HOME), TRANSCRIPT.search_async)
+            briefing = await recall_memories(ask, now, read_memories(HOME), TRANSCRIPT.search_async, timeout=timeout)
         except Exception as exc:  # noqa: BLE001 - recall is a bonus; the turn goes on without it
             debug("error", source="recall", error=str(exc)[:300])
             return ""

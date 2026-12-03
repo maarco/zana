@@ -13,7 +13,7 @@ from collections.abc import Awaitable, Callable
 MEMORIES_FILE = "memories.md"
 MAX_MEMORIES = 4000  # characters of memories.md read, newest kept
 MAX_LINES = 3000  # characters of transcript lines read
-TIMEOUT = 8.0  # seconds before recall gives up; the turn goes on without it
+TIMEOUT = 8.0  # seconds before the model's answer is given up on; the turn goes on without it
 
 ROLE = """You are recall, the part of a voice assistant's memory that brings up what it already knows about \
 its user while it listens, the way a person suddenly remembers something when they hear a related word. \
@@ -45,17 +45,15 @@ def read_memories(home: str, limit: int = MAX_MEMORIES) -> str:
 def keywords(text: str, n: int = 5) -> list[str]:
     """The longest distinct words, a cheap stand-in for what the talk is about."""
     words = {w for w in re.findall(r"[a-z][a-z0-9'-]{4,}", text.lower()) if w not in STOP}
-    return sorted(words, key=len, reverse=True)[:n]
+    return sorted(words, key=lambda w: (-len(w), w))[:n]
 
 
 async def recall(ask: Ask, now: str, memories: str, search: Callable[[str], Awaitable[list[str]]],
                  timeout: float = TIMEOUT) -> str:
     """A briefing of what bears on `now`, or "" when there is nothing (or recall fails or is slow)."""
     lines: list[str] = []
-    for word in keywords(now):
-        for line in await search(word):
-            if line not in lines:
-                lines.append(line)
+    for found in await asyncio.gather(*(search(word) for word in keywords(now))):
+        lines += [line for line in found if line not in lines]
     past = "\n".join(lines)[-MAX_LINES:]
     if not memories.strip() and not past:
         return ""
