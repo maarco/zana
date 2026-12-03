@@ -29,7 +29,7 @@ from pathlib import Path
 import updater
 from dotenv import load_dotenv
 from fillers import DEFAULT_PHRASES, Fillers, chunks_with_gap
-from jobs import Jobs, conversation_end_warning
+from jobs import Jobs, conversation_end_warning, shared_once
 from listening import (
     ToolCallText,
     Transcript,
@@ -72,7 +72,7 @@ from prompt_guidance import (
     remove_legacy_guidance_after_consent,
     take_legacy_prompt_offer,
 )
-from retention import append_bounded_jsonl, prune_prompt_history
+from retention import append_bounded_jsonl, prune_prompt_history, sweep_crash_leftovers
 from speech import TOOL_SAY, join_sentences, one_sentence, speakable_stream
 from voiceprint import RATE, VoicePrint, VoiceTap, speech_seconds, to_mono_16k
 
@@ -1355,16 +1355,12 @@ async def entrypoint(ctx: agents.JobContext):
 
     agent = Voicebot(config, publish, jobs=jobs, conversation_id=conversation_id)
 
-    cleanup_started = False
-
-    async def cleanup_conversation():
-        nonlocal cleanup_started
-        if cleanup_started:
-            return
-        cleanup_started = True
+    async def drain_conversation():
         await agent.jobs.cleanup()
         remove_conversation_screenshot(HOME, agent.conversation_id)
 
+    # Shutdown and session close both await this one drain, so neither returns before the files are gone.
+    cleanup_conversation = shared_once(drain_conversation)
     ctx.add_shutdown_callback(cleanup_conversation)
     await agent.load_mcp()
 
@@ -1524,4 +1520,5 @@ async def entrypoint(ctx: agents.JobContext):
 
 
 if __name__ == "__main__":
+    sweep_crash_leftovers(HOME)
     agents.cli.run_app(server)

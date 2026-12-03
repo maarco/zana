@@ -59,7 +59,8 @@ Voicebot stores its files in `~/Library/Application Support/Zana/voicebot/`.
 This includes the transcript, prompt, configuration, optional `.env` and MCP
 settings, logs, voice assets, and a conversation-scoped screenshot
 `screen-<conversation-id>.jpg` for the active conversation. The screenshot and
-that conversation's terminal job logs are removed when the conversation ends.
+that conversation's terminal job logs are removed when the conversation ends. After a
+crash, the next start removes any leftover job logs and screenshots.
 Zana's other settings and application data are also stored locally under
 `~/Library/Application Support/Zana/`. Use Preferences > Voicebot > Open Folder
 to inspect the Voicebot files. Operational history is bounded: `logs/debug.jsonl`

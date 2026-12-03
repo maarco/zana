@@ -10,7 +10,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 import jobs
-from jobs import Jobs, conversation_end_warning  # noqa: E402
+from jobs import Jobs, conversation_end_warning, shared_once  # noqa: E402
 
 
 class JobsTest(unittest.TestCase):
@@ -263,6 +263,44 @@ class JobsTest(unittest.TestCase):
                     )
 
         self.assertIn("output may be missing", asyncio.run(run()))
+
+    def test_shared_cleanup_runs_once_and_every_caller_waits_for_it(self):
+        async def run():
+            steps = []
+
+            async def drain():
+                steps.append("start")
+                await asyncio.sleep(0.05)
+                steps.append("done")
+
+            cleanup = shared_once(drain)
+            shutdown = asyncio.create_task(cleanup())
+            await asyncio.sleep(0)  # the shutdown caller starts the drain
+            await cleanup()  # session close must wait for that same drain, not return early
+            self.assertEqual(steps, ["start", "done"])
+            await shutdown
+            self.assertEqual(steps, ["start", "done"])
+
+        asyncio.run(run())
+
+    def test_cancelling_one_caller_does_not_cancel_the_shared_cleanup(self):
+        async def run():
+            finished = []
+
+            async def drain():
+                await asyncio.sleep(0.05)
+                finished.append(True)
+
+            cleanup = shared_once(drain)
+            waiter = asyncio.create_task(cleanup())
+            await asyncio.sleep(0)
+            waiter.cancel()
+            with self.assertRaises(asyncio.CancelledError):
+                await waiter
+            await cleanup()
+            self.assertEqual(finished, [True])
+
+        asyncio.run(run())
 
 
 if __name__ == "__main__":

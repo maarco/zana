@@ -151,6 +151,23 @@ class Job:
         return head + (f"\nlatest output:\n{out}" if out else "")
 
 
+def shared_once(work):
+    """Return an async callable that runs work() once; every call awaits that same task.
+
+    Shutdown and session close both call it, so neither returns before the one drain finishes.
+    shield() keeps a cancelled caller from cancelling the shared drain.
+    """
+    task = None
+
+    async def run():
+        nonlocal task
+        if task is None:
+            task = asyncio.create_task(work())
+        await asyncio.shield(task)
+
+    return run
+
+
 class Jobs:
     """Terminal jobs of one conversation; numbers are local, log names are unique."""
 

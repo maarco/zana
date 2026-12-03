@@ -831,6 +831,10 @@ var(--background);
     });
     voicebotEl('voicebot-clear-transcript')?.addEventListener('click', async (event) => {
       const button = event.currentTarget;
+      const confirmed = await window.__TAURI__.dialog.confirm(
+        'Clear all Voicebot transcript text? This cannot be undone.',
+        { title: 'Clear Transcript', kind: 'warning', okLabel: 'Clear', cancelLabel: 'Cancel' });
+      if (!confirmed) return;
       button.disabled = true;
       try {
         await window.__TAURI__.core.invoke('clear_voicebot_transcript');
