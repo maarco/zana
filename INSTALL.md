@@ -55,6 +55,49 @@ This can take several minutes. Keep the app open until the Voicebot status is
 Ready. Its files and setup logs are in
 `~/Library/Application Support/Zana/voicebot/`.
 
+## Where Zana stores data
+
+On macOS, Zana's persistent, app-owned locations are:
+
+- `~/Library/Application Support/Zana/`: settings, the local API key, the
+  onboarding marker, plugins, legacy Whisper models, and the Voicebot folder.
+- `~/Library/Application Support/Zana/voicebot/`: the transcript, prompt,
+  MCP configuration, optional `.env`, voice print, voices, thinking sounds,
+  Python environment, process logs, update state, and screenshots.
+- `~/Library/Application Support/Zana/voicebot/cache/huggingface/`: the
+  Hugging Face model cache used by Voicebot.
+- `~/Library/Application Support/Zana/voicebot/cache/uv/`: the package cache
+  used while Voicebot's environment is installed or refreshed.
+- `~/Library/Application Support/app.zana/`: Tauri/WebView application data.
+- `~/Library/Caches/app.zana/`: Tauri/WebView cache data.
+- `~/Library/Logs/app.zana/`: Zana's Rust application logs.
+- `~/.cache/huggingface/` and `~/Library/Caches/uv/`: legacy Zana cache
+  locations that may be shared with other applications; current Zana does not
+  write there.
+
+Audio request files are created briefly in macOS's temporary directory and are
+deleted after transcription. The current app scopes Hugging Face and uv to the
+Voicebot folder so it does not claim ownership of shared caches.
+
+Older Zana versions downloaded models to `~/.cache/huggingface/hub/`. The first
+time Voicebot starts with this version, Zana moves only its three model folders
+from there into the Voicebot cache, so they are not downloaded again:
+`models--mlx-community--parakeet-tdt-0.6b-v3`,
+`models--microsoft--VibeVoice-Realtime-0.5B` and `models--livekit--turn-detector`.
+A folder is skipped if it is a symlink or if the Voicebot cache already has it.
+Zana moves nothing else from `~/.cache/huggingface/`, and it does not move
+`~/Library/Caches/uv/`; packages there download again if Voicebot's environment
+is rebuilt.
+
+Zana never removes `~/.cache/huggingface/` or `~/Library/Caches/uv/` on its own.
+Other applications may use them, so delete them yourself only after checking
+what else uses them.
+
+Preferences > Data & Privacy > Remove All Zana Data asks for confirmation,
+stops Zana, and moves the app-owned locations above to the user's Trash. The
+API key and transcript remain recoverable until the Trash is emptied. If a move
+fails partway, Preferences lists the locations already in the Trash.
+
 ## Configure an answering model
 
 1. Open Preferences and select Model.
