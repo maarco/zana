@@ -69,6 +69,8 @@ from prompt_guidance import (
     remove_legacy_guidance_after_consent,
     take_legacy_prompt_offer,
 )
+from recall import read_memories
+from recall import recall as recall_memories
 from retention import append_bounded_jsonl, prune_prompt_history
 from speech import TOOL_SAY, join_sentences, one_sentence, speakable_stream
 from voiceprint import RATE, VoicePrint, VoiceTap, speech_seconds, to_mono_16k
@@ -87,6 +89,10 @@ MAX_DEBUG_LOG_BYTES = 20 * 1024 * 1024
 MAX_PROMPT_HISTORY = 20
 _DEBUG_LOG_LOCK = threading.Lock()
 SAY = "\n(Now answer concisely in plain spoken words.)"
+RECALL_IDLE_MINUTES = 10
+RECALL_SECONDS = 8.0  # tool and compaction recall: nobody is waiting on a reply
+IDLE_RECALL_SECONDS = 3.0  # recall on a live turn holds the reply, so it gives up sooner
+RECALLED = "What you remember that bears on this (from your recall; use it, never read it out):\n"
 MIN_VOICE_CHECK = int(0.5 * RATE)  # shorter turns are not checked against the voice print
 # Every tool, as the model sees it, gets this required field; its text is spoken while the tool runs.
 SAY_FIELD = {"type": "string",
@@ -279,6 +285,11 @@ async def zana(method: str, payload: str = "") -> str:
 
 
 class Voicebot(Agent):
+    # recall (recall.py): the first turn after recall_idle seconds brings up what bears on it, and what it
+    # brought up at the last compaction stays in the instructions
+    recall_idle = RECALL_IDLE_MINUTES * 60
+    recalled = ""
+
     def __init__(self, config: dict, publish) -> None:
         self.name = str(config.get("name") or "Voicebot").strip()
         self.base_instructions = build_instructions(self.name)
@@ -309,6 +320,7 @@ class Voicebot(Agent):
         self.compact_chars = int(config.get("compact_chars") or COMPACT_CHARS)
         self.compact_at = self.compact_chars
         self.compacting = False
+        self.recall_idle = float(config.get("recall_idle_minutes") or RECALL_IDLE_MINUTES) * 60
         self.enrolling = False
         self.enroll_audio: list = []
         if os.getenv("VOICEBOT_TEST_MODE") != "1":
@@ -550,6 +562,7 @@ class Voicebot(Agent):
             TRANSCRIPT.record("Other", heard)
             debug("heard", text=heard, action="ignored (too little audio of its own to check the voice)")
             raise StopResponse()
+        idle = time.time() - self.last_heard >= self.recall_idle  # read before gate() marks this turn
         extra = self.gate(heard, score)
         if extra is not None and is_goodbye(heard):
             await self.sign_off()
@@ -561,7 +574,9 @@ class Voicebot(Agent):
             turn_ctx.add_message(role="system", content="Context for this turn (live state and how-to):\n" + notes)
         if extra is None:
             raise StopResponse()
-        self.play_filler()
+        self.play_filler()  # first, so the user hears Voicebot is on it while recall runs
+        if idle and (briefing := await self.recall_for(heard, "idle", timeout=IDLE_RECALL_SECONDS)):
+            turn_ctx.add_message(role="system", content=RECALLED + briefing)
         if extra:
             new_message.content.append(extra)
 
@@ -739,8 +754,42 @@ class Voicebot(Agent):
     def full_instructions(self) -> str:
         if not self.summary:
             return self.base_instructions
-        return (self.base_instructions + "\n\nSummary of the earlier part of this conversation (older turns were "
+        text = (self.base_instructions + "\n\nSummary of the earlier part of this conversation (older turns were "
                 "compacted into it; search_conversations finds the exact words):\n" + self.summary)
+        if self.recalled:
+            text += "\n\n" + RECALLED + self.recalled
+        return text
+
+    async def recall_after_compaction(self) -> None:
+        """Details the summary dropped can come back: recall runs on the summary and the latest words, and
+        what it brings up stays in the instructions until the next compaction."""
+        try:
+            self.recalled = await self.recall_for(self.summary[-2000:] + "\n" + self.last_user_text, "compaction")
+            await self.update_instructions(self.full_instructions())  # also drops an older, now stale briefing
+        except RuntimeError:
+            pass  # the conversation is closing
+
+    async def recall_for(self, now: str, trigger: str, timeout: float = RECALL_SECONDS) -> str:
+        """What recall brings up about `now` (recall.py), using the chat model; "" when nothing."""
+        async def ask(system: str, user: str) -> str:
+            ctx = llm.ChatContext.empty()
+            ctx.add_message(role="system", content=system)
+            ctx.add_message(role="user", content=user)
+            reply = ""
+            async with self.session.llm.chat(chat_ctx=ctx) as stream:
+                async for chunk in stream:
+                    if chunk.delta and chunk.delta.content:
+                        reply += chunk.delta.content
+            return reply
+        started = time.time()
+        try:
+            briefing = await recall_memories(ask, now, read_memories(HOME), TRANSCRIPT.search_async, timeout=timeout)
+        except Exception as exc:  # noqa: BLE001 - recall is a bonus; the turn goes on without it
+            debug("error", source="recall", error=str(exc)[:300])
+            return ""
+        debug("recall", trigger=trigger, seconds=round(time.time() - started, 1), chars=len(briefing),
+              text=briefing[:400])
+        return briefing
 
     async def compact(self) -> None:
         """Summarize all but the last few turns with the chat model and move the summary into the instructions
@@ -786,11 +835,26 @@ class Voicebot(Agent):
             debug("compact", before_items=before_items, before_chars=before_chars,
                   after_items=len(compacted.items), after_chars=after, summary=self.summary)
             self.compact_at = max(self.compact_chars, after + len(self.summary) + self.compact_chars // 2)
+            asyncio.create_task(self.recall_after_compaction())
         except Exception as exc:  # noqa: BLE001 - logged; the conversation goes on uncompacted
             debug("error", source="compaction", error=str(exc)[:500])
             self.compact_at = context_chars(self.chat_ctx) + self.compact_chars // 2
         finally:
             self.compacting = False
+
+    @function_tool()
+    async def recall(self, context: RunContext, about: str) -> str:
+        """Bring up what you already know about the user that bears on something: their preferences,
+        corrections, decisions, names, project facts and unfinished requests, from your stored memories and
+        past conversations. Use it when a topic, person or project comes up that the user may have told you
+        about before, or when you are unsure what they prefer. It is your own memory: use what it brings up
+        without reading it out.
+
+        Args:
+            about: What to remember about, like "how the user wants replies to sound" or "the zana release".
+        """
+        briefing = await self.recall_for(about, "tool")
+        return (briefing or "Nothing stored bears on that.") + SAY
 
     @function_tool()
     async def search_conversations(self, context: RunContext, words: str) -> str:

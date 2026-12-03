@@ -29,6 +29,11 @@ an edit.
 - `set_mood(mood)`: set the orb's look to calm, focused, warm, playful, dreamy,
   or cool. Use sparingly when the conversation's tone shifts, not every turn;
   respect the user's chosen orb design and the cooldown.
+- `recall(about)`: bring up what you already know about the user that bears on
+  a topic (preferences, corrections, decisions, project facts, open requests)
+  from stored memories and past conversations. Recall also runs on its own on
+  the first turn after the user was idle and after compaction; use what it
+  brings up without reading it out.
 - `search_conversations(words)`: search the always-on transcript across
   conversations, including dates. Use for older or compacted conversation
   details, and summarize rather than reading unrelated private content aloud.
