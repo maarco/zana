@@ -1386,7 +1386,13 @@ async def entrypoint(ctx: agents.JobContext):
         # local speech models can stall when the computer is busy; speak late rather than drop the reply
         conn_options=SessionConnectOptions(stt_conn_options=APIConnectOptions(timeout=45),
                                            tts_conn_options=APIConnectOptions(timeout=45)),
-        turn_handling={"turn_detection": inference.TurnDetector(version="v1-mini"), "interruption": interruption},
+        turn_handling={
+            "turn_detection": inference.TurnDetector(version="v1-mini"),
+            # #74: a fixed half second ended the user's turn mid-sentence when they paused to breathe, and the
+            # last words never reached speech-to-text. Dynamic endpointing waits longer after real speech.
+            "endpointing": {"mode": "dynamic", "min_delay": 0.7, "max_delay": 4.0, "alpha": 0.9},
+            "interruption": interruption,
+        },
     )
 
     @session.on("tool_execution_updated")
