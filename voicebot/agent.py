@@ -775,10 +775,30 @@ class Voicebot(Agent):
     # ---------- conversation memory: compaction and transcript search ----------
 
     def maybe_compact(self) -> None:
-        """Fold older turns into a summary once the conversation passes its size budget."""
-        if not self.compacting and context_chars(self.chat_ctx) > self.compact_at:
-            self.compacting = True
-            asyncio.create_task(self.compact())
+        """Fold older turns into a summary once the conversation passes its size budget.
+
+        Never compact in the middle of a turn: rewriting the chat context while a tool
+        call is still outstanding (or while the agent is thinking or speaking) replaces
+        the context under the running generation, and the rest of the tool calls silently
+        never happen. Wait for a quiet moment at the end of a turn instead.
+        """
+        if self.compacting or context_chars(self.chat_ctx) <= self.compact_at:
+            return
+        if self.turn_in_flight():
+            return
+        self.compacting = True
+        asyncio.create_task(self.compact())
+
+    def turn_in_flight(self) -> bool:
+        """True while a reply or tool loop is still running, so compaction has to wait."""
+        state = getattr(self.session, "agent_state", None)
+        if str(state) not in ("listening", "None"):
+            return True
+        if str(getattr(self.session, "user_state", "")) == "speaking":
+            return True
+        calls = {i.call_id for i in self.chat_ctx.items if i.type == "function_call"}
+        done = {i.call_id for i in self.chat_ctx.items if i.type == "function_call_output"}
+        return bool(calls - done)
 
     def full_instructions(self) -> str:
         if not self.summary:
