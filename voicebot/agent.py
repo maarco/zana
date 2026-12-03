@@ -93,6 +93,8 @@ RECALL_IDLE_MINUTES = 10
 RECALL_SECONDS = 8.0  # tool and compaction recall: nobody is waiting on a reply
 IDLE_RECALL_SECONDS = 3.0  # recall on a live turn holds the reply, so it gives up sooner
 RECALLED = "What you remember that bears on this (from your recall; use it, never read it out):\n"
+MUTED = ("You are muted: nothing you say or describe is heard, so work quietly. Keep working and calling tools; "
+         "call unmute() first whenever the user needs to hear you, like when the work is done.")
 MIN_VOICE_CHECK = int(0.5 * RATE)  # shorter turns are not checked against the voice print
 # Every tool, as the model sees it, gets this required field; its text is spoken while the tool runs.
 SAY_FIELD = {"type": "string",
@@ -289,6 +291,8 @@ class Voicebot(Agent):
     # brought up at the last compaction stays in the instructions
     recall_idle = RECALL_IDLE_MINUTES * 60
     recalled = ""
+    muted = False  # mute(): speech is dropped, the model keeps working and listening (#78)
+    spoke_muted = False  # it wrote words while muted; the next step is told they were not heard
 
     def __init__(self, config: dict, publish) -> None:
         self.name = str(config.get("name") or "Voicebot").strip()
@@ -496,6 +500,10 @@ class Voicebot(Agent):
         tool runs and removed before the tool sees its arguments. Some models now and then write a tool
         call out as text (<|tool_call_begin|>..., <tool_call>...): that text is held back, never spoken,
         and run as a real tool call."""
+        if self.muted and self.spoke_muted:  # told only when it tried to talk; the mute result said the rest
+            self.spoke_muted = False
+            chat_ctx = chat_ctx.copy()
+            chat_ctx.add_message(role="system", content="You're on mute; that wasn't heard. Call unmute() to talk.")
         split = ToolCallText()
         shown = [with_say(tool) for tool in tools]  # a new list: execution keeps the real tools
         # a step right after tool results is research going on: it sounds like it ("Hmm... checking the logs")
@@ -730,9 +738,21 @@ class Voicebot(Agent):
             debug("mood", mood=mood, design=design)
         return result + SAY
 
+    async def tts_node(self, text, model_settings):
+        """Muted: what would be spoken (replies, step descriptions, announcements) is dropped, and the next
+        model step is told so. Otherwise speech as usual."""
+        if not self.muted:
+            async for frame in Agent.default.tts_node(self, text, model_settings):
+                yield frame
+            return
+        dropped = "".join([chunk async for chunk in text]).strip()
+        if dropped:
+            self.spoke_muted = True
+            debug("muted", dropped=dropped[:300])
+
     def play_filler(self) -> None:
         """A random thinking sound while the reply is worked out; a short pause follows it."""
-        picked = FILLERS.pick() if self.fillers_on else None
+        picked = FILLERS.pick() if self.fillers_on and not self.muted else None
         if not picked:
             return
         path, phrase = picked
@@ -1211,9 +1231,27 @@ class Voicebot(Agent):
             self.say_all("Goodbye. Click the orb when you need me.")
 
     @function_tool()
+    async def mute(self, context: RunContext) -> str:
+        """Mute yourself: nothing you say is heard, while you keep listening and working. Use when the user
+        asks you to mute yourself or be quiet, or before long work whose steps they don't need to hear.
+        It is not sleep: you keep answering tool results and the user. Call unmute() to talk again."""
+        self.muted = True
+        debug("mute", muted=True)
+        return "Muted. " + MUTED
+
+    @function_tool()
+    async def unmute(self, context: RunContext) -> str:
+        """Unmute yourself so the user hears you again. Call it before telling the user anything while muted,
+        like when long work is done or they ask you something."""
+        self.muted, self.spoke_muted = False, False
+        debug("mute", muted=False)
+        return "Unmuted: the user hears you again." + SAY
+
+    @function_tool()
     async def stop_listening(self, context: RunContext) -> str:
-        """Stop listening to the user. Use when they say stop listening, goodbye, be quiet, that's all, or mute me.
-        With a wake word set, sleep until they say it; otherwise their microphone is turned off."""
+        """Stop listening to the user (sleep). Use when they say stop listening, goodbye, that's all, or mute
+        me (their microphone). For muting yourself use mute(). With a wake word set, sleep until they say it;
+        otherwise their microphone is turned off."""
         if self.wake_word:
             self.go_to_sleep()
             return f"Say goodbye and that they can say {self.wake_word} when they need you." + SAY
