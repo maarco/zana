@@ -593,10 +593,13 @@ class Voicebot(Agent):
 
     async def check_barge_in(self) -> None:
         """Score the speech against the voice print once BARGE_IN_SECONDS of it is in (or when it ends, if
-        shorter), and again as more comes, up to SHORT_TURN seconds: a match interrupts Voicebot, as any voice
-        would have before. Other voices never do: Voicebot keeps going, their turn is dropped unanswered, and
-        their audio is let go so it doesn't blur the next voice check."""
-        loop, checked, verdict = asyncio.get_running_loop(), 0.0, None
+        shorter), and again as more comes, up to SHORT_TURN seconds. A short clip scores about the same for
+        the user and for a TV (#75), so a match while they are still talking only pauses the reply; it is cut
+        once the speech ends on a match or a SHORT_TURN check confirms it, and resumes otherwise. Other voices
+        never interrupt: Voicebot keeps going, their turn is dropped unanswered, and their audio is let go so
+        it doesn't blur the next voice check."""
+        loop, checked, verdict, paused, cut = asyncio.get_running_loop(), 0.0, None, False, False
+        audio_out = self.session.output.audio if getattr(self.session, "output", None) else None
         try:
             while self.replying():
                 talking = self.session.user_state == "speaking"
@@ -614,23 +617,37 @@ class Voicebot(Agent):
                         return  # that reply ended while scoring; the turn goes the normal way
                     verdict = score >= self.cutoff(seconds)
                     self.last_voice = (time.time(), verdict)
-                    if verdict:
+                    if verdict and (not talking or seconds >= SHORT_TURN or not self.voiceprint.enrolled):
                         debug("interrupt", voice_match=round(score, 2), seconds=round(seconds, 1))
-                        reply.allow_interruptions = True  # the user's turn is then taken while the reply winds down
-                        self.session.interrupt(force=True)
+                        cut = self.cut_reply(reply)
                         return
+                    if verdict and not paused and audio_out is not None and audio_out.can_pause:
+                        audio_out.pause()  # hold the reply while more of the voice comes in
+                        paused = True
+                        debug("interrupt", action="paused", voice_match=round(score, 2), seconds=round(seconds, 1))
                     if seconds >= SHORT_TURN:
                         break
                 if not talking:
                     break
                 await asyncio.sleep(0.1)
-            if verdict is False and self.replying():
+            if verdict and self.replying():  # the speech ended right after a match
+                debug("interrupt", voice_match=round(score, 2), seconds=round(checked, 1))
+                cut = self.cut_reply(self.session.current_speech)
+            elif verdict is False and self.replying():
                 self.tap.take()  # its turn is dropped while the reply plays; its audio goes with it
                 debug("interrupt", action="ignored (not your voice)", seconds=round(checked, 1))
         except RuntimeError:
             pass  # the conversation is closing
         finally:
+            if paused and not cut:
+                audio_out.resume()
+                debug("interrupt", action="resumed (not your voice)", seconds=round(checked, 1))
             self.barging = False
+
+    def cut_reply(self, reply) -> bool:
+        reply.allow_interruptions = True  # the user's turn is then taken while the reply winds down
+        self.session.interrupt(force=True)
+        return True
 
     # ---------- thinking sounds ----------
 
