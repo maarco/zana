@@ -202,6 +202,7 @@ jobs:
           if [ -n "$APPLE_API_KEY_ID" ]; then
             KEY_PATH="$RUNNER_TEMP/AuthKey_$APPLE_API_KEY_ID.p8"
             printf '%s\n' "$APPLE_API_PRIVATE_KEY" > "$KEY_PATH"
+            trap 'rm -f "$KEY_PATH"' EXIT  # remove the key even when a later command fails
             auth=(--key "$KEY_PATH" --key-id "$APPLE_API_KEY_ID" --issuer "$APPLE_API_ISSUER")
           else
             auth=(--apple-id "$APPLE_ID" --password "$APPLE_APP_PASSWORD" --team-id "$APPLE_TEAM_ID")
@@ -324,6 +325,7 @@ jobs:
           if [ -n "$APPLE_API_KEY_ID" ]; then
             KEY_PATH="$RUNNER_TEMP/AuthKey_$APPLE_API_KEY_ID.p8"
             printf '%s\n' "$APPLE_API_PRIVATE_KEY" > "$KEY_PATH"
+            trap 'rm -f "$KEY_PATH"' EXIT  # remove the key even when a later command fails
             auth=(--key "$KEY_PATH" --key-id "$APPLE_API_KEY_ID" --issuer "$APPLE_API_ISSUER")
           else
             auth=(--apple-id "$APPLE_ID" --password "$APPLE_APP_PASSWORD" --team-id "$APPLE_TEAM_ID")
@@ -376,6 +378,7 @@ jobs:
           if [ -n "$APPLE_API_KEY_ID" ]; then
             KEY_PATH="$RUNNER_TEMP/AuthKey_$APPLE_API_KEY_ID.p8"
             printf '%s\n' "$APPLE_API_PRIVATE_KEY" > "$KEY_PATH"
+            trap 'rm -f "$KEY_PATH"' EXIT  # remove the key even when a later command fails
             auth=(--key "$KEY_PATH" --key-id "$APPLE_API_KEY_ID" --issuer "$APPLE_API_ISSUER")
           else
             auth=(--apple-id "$APPLE_ID" --password "$APPLE_APP_PASSWORD" --team-id "$APPLE_TEAM_ID")
