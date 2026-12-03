@@ -7,7 +7,7 @@
     <key>CFBundleDisplayName</key>
     <string>Zana</string>
     <key>NSAccessibilityUsageDescription</key>
-    <string>Zana needs accessibility access to listen for keyboard shortcuts (Fn key) so you can start recording with a single press.</string>
+    <string>Zana needs accessibility access to type and press keys in the app you are using when you ask Voicebot to.</string>
     <key>NSMicrophoneUsageDescription</key>
     <string>Zana needs microphone access to record your voice for transcription.</string>
     <key>LSRequiresCarbon</key>
