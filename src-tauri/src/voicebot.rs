@@ -208,7 +208,7 @@ pub fn llm_base_url(api_url: &str) -> String {
 pub fn screenshot() -> Result<PathBuf, String> {
     if !crate::onboarding::check_screen_recording() {
         crate::onboarding::open_screen_recording_settings();
-        return Err("Screen Recording permission is off. System Settings is open to Privacy & Security > Screen Recording; allow Zana, then retry without relaunching.".into());
+        return Err("Screen Recording permission is off. System Settings is open to Privacy & Security > Screen Recording; allow Zana, then retry. If it is still denied, quit and reopen Zana.".into());
     }
 
     let path = home_dir().join("screen.jpg");

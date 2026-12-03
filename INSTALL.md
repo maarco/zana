@@ -81,8 +81,9 @@ check the API URL, credentials, model ID, and provider access to that model.
 - Screen Recording is needed only when Voicebot captures a screenshot after you
   ask it to look at your screen. It is not needed for voice conversations. If a
   screenshot is denied, return to the onboarding permission screen and use the
-  Screen Recording > Open Settings action; after allowing Zana, retrying works
-  without relaunching the app.
+  Screen Recording > Open Settings action; after allowing Zana, retry. macOS can
+  keep reporting the old answer to a running app, so if it is still denied, quit
+  and reopen Zana.
 - Automation lets Zana control System Events for keyboard actions, pasting, and
   reading the frontmost app and window title. macOS asks the first time one of
   these actions runs. If it was denied, enable Zana under System Settings >

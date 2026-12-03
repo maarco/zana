@@ -72,7 +72,7 @@ fn mac_permission_recovery_is_wired_without_removing_existing_privacy_contracts(
     assert!(plist.contains("<key>NSAppleEventsUsageDescription</key>"));
     assert!(plist.contains("Apple Events"));
     assert!(entitlements.contains("<key>com.apple.security.automation.apple-events</key>"));
-    assert!(entitlements.contains("<key>com.apple.security.device.microphone</key>"));
+    assert!(entitlements.contains("<key>com.apple.security.device.audio-input</key>"));
     assert!(entitlements.contains("<key>com.apple.security.app-sandbox</key>"));
 }
 
