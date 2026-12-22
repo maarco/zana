@@ -1,6 +1,6 @@
 # Privacy Policy
 
-Last updated: December 2, 2026
+Last updated: December 21, 2026
 
 Zana is a local-first macOS voice assistant. Voicebot is enabled by default.
 Speech recognition and spoken replies use local models by default, but the text
@@ -41,11 +41,24 @@ chat requests. The Terminal Tool is off by default.
 
 When Voicebot uses `see_screen`, it reads the frontmost app and window title;
 that text, and any configured screen-history command output, is returned to the
-chat model. When Voicebot uses `look_at_screen`, Zana captures a screenshot,
-scales it locally, and sends it to the configured Vision Model. If no separate
-Vision Model is set, the chat model is used. Screen content can contain
-sensitive information, so only ask Voicebot to inspect a screen when you are
-comfortable sharing that content with the selected endpoint.
+chat model. When Voicebot uses `inspect_ui`, Zana reads the target app's
+macOS Accessibility element labels, roles, values (excluding password and
+secure text fields, which are never read or listed), and bounds, returning that
+list to the chat model so `ui_action` can act on controls directly. When
+Voicebot uses `look_at_screen` or `locate_on_screen`, Zana captures a
+screenshot, scales it locally, and sends it to the configured Vision Model.
+When `auto_screenshot` is enabled (toggleable via `change_setting`), Zana also
+captures a scaled main-display screenshot when you submit a spoken or typed
+turn, attaches only that turn's screenshot to the chat model, and deletes the
+temporary file immediately; auto-capture automatically pauses whenever a
+password or credential field is focused. When Voicebot uses `draw_on_screen`,
+Zana renders transparent click-through visual annotations locally on top of your
+main display; nothing from the overlay is saved to disk or sent over the
+network. If
+no separate Vision Model is set, the chat model is used. Screen content and UI
+labels can contain sensitive information, so only ask Voicebot to inspect a
+screen or app when you are comfortable sharing that content with the selected
+endpoint.
 
 These requests go to the API URL you choose. It may be a remote provider or a
 local server. For a remote provider, its privacy, logging, and retention
@@ -108,12 +121,17 @@ transcript. Zana does not send usage analytics or telemetry to a Zana service.
 ## macOS permissions
 
 - Microphone: lets Voicebot capture speech for local transcription.
-- Accessibility: lets Voicebot paste text and send keyboard presses when you
-  use its computer-control tools. It is not required for speech recognition.
+- Accessibility: lets Voicebot inspect app UI elements (excluding password and
+  credential values), press/focus/type into controls, paste text, send keyboard
+  presses, and perform pointer actions when you use its computer-control tools.
+  It is not required for speech recognition.
 - Screen Recording: lets Voicebot capture a screenshot when you ask it to look
-  at your screen. It is not required for voice conversations. If access is
-  denied, Zana provides a Screen Recording Settings recovery path and checks
-  again after you grant access; a relaunch is not required.
+  at your screen, and automatically on each turn while `auto_screenshot` is
+  enabled (auto-capture pauses whenever Secure Event Input or a password /
+  credential field is focused, or if Accessibility permission is off). It is not
+  required for voice conversations. If access is denied, Zana provides a Screen
+  Recording Settings recovery path and checks again after you grant access; a
+  relaunch is not required.
 - Automation: lets Zana use Apple Events through System Events for keyboard
   actions, pasting, frontmost-app context, and AppleScript tools you request.
   macOS may ask on the first action. If access is denied, enable Zana under

@@ -107,7 +107,18 @@ OPENROUTER_API_KEY=... OPENROUTER_MODEL=...   # only used when Preferences > Mod
   regenerated in the background when Voicebot starts; the old cache remains
   available until the replacement is ready. Configure them in Preferences > Voicebot.
 - **Tools**: `see_screen`, `look_at_screen` (vision model; its
-  `screen-<conversation-id>.jpg` is removed when that conversation ends),
+  `screen-<conversation-id>.jpg` is removed when that conversation ends; when
+  `auto_screenshot` is on, a fresh main-display screenshot also attaches
+  automatically on each turn unless a password field is focused),
+  `inspect_ui` (reads the frontmost or named app's Accessibility tree into a
+  numbered table; never lists password fields), `ui_action` (presses, focuses,
+  clicks, or types into `#N` background-first via Accessibility with stale-target
+  checks and irreversible-action confirmation), `locate_on_screen` (vision
+  grounding fallback for non-AX controls), `mouse_action` (click, double-click,
+  right-click, move, drag, scroll with AX point-safety checks),
+  `draw_on_screen` (draws transparent click-through circles, boxes, highlights,
+  arrows, numbered steps, floating text, or glass notes directly on screen, or
+  clears them),
   `type_up` (pastes at your cursor), `press_keys`, `stop_listening` (also said with "goodbye"),
   `search_conversations` (the locally retained transcript across conversations within the configured retention window), `run_terminal`,
   `run_applescript` and `check_job`/`stop_job`/`list_jobs` (only with the Terminal
@@ -123,7 +134,7 @@ OPENROUTER_API_KEY=... OPENROUTER_MODEL=...   # only used when Preferences > Mod
   resumed later. When the conversation closes, its log is removed after the job
   is stopped and its output drain finishes. Jobs also stop after 15 minutes or
   when explicitly stopped.
-- **Compaction**: past 12,000 characters (besides the instructions), the older
+- **Compaction**: past 24,000 characters (besides the instructions), the older
   part of the conversation is folded into a summary and the last three turns stay
   word for word; the Debug window shows each compaction and every reply shows the
   conversation size. The transcript file is independently bounded by age or

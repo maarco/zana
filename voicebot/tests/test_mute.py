@@ -85,6 +85,78 @@ class MuteTest(unittest.TestCase):
         asyncio.run(step(self.bot(muted=False)))
         self.assertEqual(seen[3], ["fix the build"])
 
+    def test_silent_period_produces_no_tts_and_suppresses_tool_speech(self):
+        bot = self.bot(muted=False)
+        bot.fillers_on = True
+        bot.filler_phrases = ["Hmm"]
+        bot.last_opener = ""
+
+        # 1. Lone period / punctuation-only streams never invoke TTS and produce zero audio frames.
+        for silent_chunks in ([".",], [" . "], [".", " ", "."], ["<|DSML|function_calls></|DSML|function_calls>"]):
+            async def words(chunks=silent_chunks):
+                for c in chunks:
+                    yield c
+
+            tts_calls = []
+
+            async def fake_tts(_agent, text_stream, _settings):
+                tts_calls.append([c async for c in text_stream])
+                yield "frame"
+
+            with patch.object(Agent.default, "tts_node", fake_tts):
+                frames = asyncio.run(self._collect(bot.tts_node(words(), None)))
+            self.assertEqual(frames, [], silent_chunks)
+            self.assertEqual(tts_calls, [], silent_chunks)
+
+        # 2. Real speech still streams through to TTS normally.
+        async def real_words():
+            yield "Done."
+
+        async def ok_tts(_agent, text_stream, _settings):
+            chunks = [c async for c in text_stream]
+            yield "".join(chunks)
+
+        with patch.object(Agent.default, "tts_node", ok_tts):
+            frames = asyncio.run(self._collect(bot.tts_node(real_words(), None)))
+        self.assertEqual(frames, ["Done."])
+
+        # 3. Both native tool calls and DSML text tool calls with say="." emit zero spoken text from llm_node.
+        async def fake_native_llm(_agent, _ctx, _tools, _settings):
+            yield llm.ChatChunk(id="c1", delta=llm.ChoiceDelta(role="assistant", tool_calls=[
+                llm.FunctionToolCall(name="inspect_ui", call_id="call1",
+                                     arguments='{"say": ".", "app": "Finder"}'),
+            ]))
+
+        async def fake_dsml_llm(_agent, _ctx, _tools, _settings):
+            yield llm.ChatChunk(id="c2", delta=llm.ChoiceDelta(
+                role="assistant",
+                content=(
+                    '<|DSML|function_calls><|DSML|invoke name="draw_on_screen">'
+                    '<|DSML|parameter name="shape" string="true">circle</|DSML|parameter>'
+                    '<|DSML|parameter name="x" string="false">500</|DSML|parameter>'
+                    '<|DSML|parameter name="say" string="true">.</|DSML|parameter>'
+                    '</|DSML|invoke></|DSML|function_calls>'
+                ),
+            ))
+
+        ctx = llm.ChatContext.empty()
+        ctx.add_message(role="user", content="test")
+        with patch.object(Agent.default, "llm_node", fake_native_llm):
+            out = asyncio.run(self._collect(bot.llm_node(ctx, [], None)))
+        self.assertFalse(any(isinstance(x, str) for x in out))
+        self.assertEqual(out[0].delta.tool_calls[0].arguments, '{"app": "Finder"}')
+
+        with patch.object(Agent.default, "llm_node", fake_dsml_llm):
+            out = asyncio.run(self._collect(bot.llm_node(ctx, [], None)))
+        self.assertFalse(any(isinstance(x, str) for x in out))
+        self.assertEqual(len(out), 1)
+        self.assertEqual(out[0].delta.tool_calls[0].name, "draw_on_screen")
+        self.assertEqual(out[0].delta.tool_calls[0].arguments, '{"shape": "circle", "x": 500}')
+
+    @staticmethod
+    async def _collect(agen):
+        return [item async for item in agen]
+
 
 if __name__ == "__main__":
     unittest.main()

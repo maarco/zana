@@ -53,5 +53,140 @@ class ReplyCapTest(unittest.TestCase):
         self.assertIs(self.cap("https://openrouter.ai/api/v1", vision=True,
                                env={"VISION_BASE_URL": "https://api.openai.com/v1"}), NOT_GIVEN)
 
+
+@unittest.skipIf(DEPENDENCY_ERROR, f"needs the Voicebot venv: {DEPENDENCY_ERROR}")
+class ProviderPinningTest(unittest.TestCase):
+    def write_llm_config(self, llm_cfg):
+        with open(os.path.join(TEST_HOME.name, "config.json"), "w") as f:
+            json.dump({"llm": llm_cfg}, f)
+
+    def test_merges_configured_provider_block_and_preserves_reasoning(self):
+        self.write_llm_config({
+            "model": "anthropic/claude-sonnet-4",
+            "base_url": "https://openrouter.ai/api/v1",
+            "api_key": "k",
+            "extra_body": {
+                "reasoning": {"effort": "low", "exclude": True},
+                "provider": {
+                    "order": ["Anthropic", "Amazon Bedrock", "anthropic"],
+                    "allow_fallbacks": False,
+                    "sort": "latency",
+                },
+            },
+        })
+        extra = agent_module.make_llm()._opts.extra_body
+        self.assertEqual(extra["reasoning"], {"effort": "low", "exclude": True})
+        self.assertEqual(extra["provider"], {
+            "order": ["anthropic", "amazon-bedrock"],
+            "allow_fallbacks": False,
+            "sort": "latency",
+        })
+
+    def test_deepseek_v4_1_flash_defaults_to_single_provider_and_keeps_reasoning(self):
+        self.write_llm_config({
+            "model": "deepseek/deepseek-v4.1-flash-1214",
+            "base_url": "https://openrouter.ai/api/v1",
+            "api_key": "k",
+            "extra_body": {
+                "reasoning": {"enabled": False},
+            },
+        })
+        extra = agent_module.make_llm()._opts.extra_body
+        self.assertEqual(extra["reasoning"], {"enabled": False})
+        self.assertEqual(extra["provider"], {
+            "order": ["together"],
+            "allow_fallbacks": True,
+            "sort": "throughput",
+        })
+
+    def test_explicit_empty_provider_opts_out_of_deepseek_default(self):
+        self.write_llm_config({
+            "model": "deepseek/deepseek-v4.1-flash-1214",
+            "base_url": "https://openrouter.ai/api/v1",
+            "api_key": "k",
+            "extra_body": {
+                "reasoning": {"enabled": False},
+                "provider": {},
+            },
+        })
+        extra = agent_module.make_llm()._opts.extra_body
+        self.assertEqual(extra, {"reasoning": {"enabled": False}})
+
+    def test_non_openrouter_urls_strip_provider_block(self):
+        for url in (
+            "https://api.openai.com/v1",
+            "http://localhost:1234/v1",
+            "https://evil.example/openrouter.ai/v1",
+            "http://openrouter.ai/api/v1",
+            "https://user:pass@openrouter.ai/api/v1",
+        ):
+            self.write_llm_config({
+                "model": "deepseek/deepseek-v4.1-flash-1214",
+                "base_url": url,
+                "api_key": "k",
+                "extra_body": {
+                    "reasoning_effort": "low",
+                    "provider": {"order": ["fireworks"], "allow_fallbacks": False},
+                },
+            })
+            extra = agent_module.make_llm()._opts.extra_body
+            self.assertEqual(extra, {"reasoning_effort": "low"}, url)
+
+    def test_case_insensitive_provider_pins_lookup_for_vision_and_chat(self):
+        self.write_llm_config({
+            "model": "  DeepSeek/DeepSeek-V4.1-Flash-1214  ",
+            "vision_model": "Google/Gemini-2.5-Flash",
+            "base_url": "https://openrouter.ai/api/v1",
+            "api_key": "k",
+            "extra_body": {"reasoning": {"enabled": False}},
+            "provider_pins": {
+                "deepseek/deepseek-v4.1-flash-1214": {"order": ["fireworks"], "allow_fallbacks": False},
+                "google/gemini-2.5-flash": {"order": ["google-vertex"], "allow_fallbacks": False},
+            },
+        })
+        self.assertEqual(
+            agent_module.make_llm(vision=False)._opts.extra_body["provider"],
+            {"order": ["fireworks"], "allow_fallbacks": False},
+        )
+        self.assertEqual(
+            agent_module.make_llm(vision=True)._opts.extra_body["provider"],
+            {"order": ["google-vertex"], "allow_fallbacks": False},
+        )
+
+    def test_distinct_vision_model_does_not_inherit_chat_provider_pin(self):
+        self.write_llm_config({
+            "model": "deepseek/deepseek-v4.1-flash-1214",
+            "vision_model": "google/gemini-2.5-flash",
+            "base_url": "https://openrouter.ai/api/v1",
+            "api_key": "k",
+            "extra_body": {
+                "reasoning": {"enabled": False},
+                "provider": {"order": ["fireworks"], "allow_fallbacks": False},
+            },
+            "provider_pins": {
+                "google/gemini-2.5-flash": {"order": ["google-vertex"], "allow_fallbacks": False},
+            },
+        })
+        chat_extra = agent_module.make_llm(vision=False)._opts.extra_body
+        vision_extra = agent_module.make_llm(vision=True)._opts.extra_body
+        self.assertEqual(chat_extra["provider"]["order"], ["fireworks"])
+        self.assertEqual(vision_extra["reasoning"], {"enabled": False})
+        self.assertEqual(vision_extra["provider"], {"order": ["google-vertex"], "allow_fallbacks": False})
+
+    def test_env_fallback_deepseek_merges_reasoning_and_default_provider(self):
+        config_path = os.path.join(TEST_HOME.name, "config.json")
+        if os.path.exists(config_path):
+            os.remove(config_path)
+        env = {
+            "LLM_MODEL": "deepseek/deepseek-v4.1-flash-1214",
+            "LLM_BASE_URL": "https://openrouter.ai/api/v1",
+            "LLM_API_KEY": "k",
+        }
+        with patch.dict(os.environ, env, clear=False):
+            extra = agent_module.make_llm()._opts.extra_body
+        self.assertEqual(extra["reasoning"], {"effort": "low", "exclude": True})
+        self.assertEqual(extra["provider"]["order"], ["together"])
+
+
 if __name__ == "__main__":
     unittest.main()
