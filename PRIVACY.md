@@ -47,11 +47,12 @@ secure text fields, which are never read or listed), and bounds, returning that
 list to the chat model so `ui_action` can act on controls directly. When
 Voicebot uses `look_at_screen` or `locate_on_screen`, Zana captures a
 screenshot, scales it locally, and sends it to the configured Vision Model.
-When `auto_screenshot` is enabled (toggleable via `change_setting`), Zana also
+When `auto_screenshot` is enabled (off by default; toggleable via `change_setting`), Zana also
 captures a scaled main-display screenshot when you submit a spoken or typed
 turn, attaches only that turn's screenshot to the chat model, and deletes the
 temporary file immediately; auto-capture automatically pauses whenever a
-password or credential field is focused. When Voicebot uses `draw_on_screen`,
+password or credential field is focused or the focused field cannot be read.
+When Voicebot uses `draw_on_screen`,
 Zana renders transparent click-through visual annotations locally on top of your
 main display; nothing from the overlay is saved to disk or sent over the
 network. If
@@ -65,6 +66,15 @@ local server. For a remote provider, its privacy, logging, and retention
 policies apply; Zana cannot control what that provider keeps. API keys are
 stored in Zana's local settings. You can change the provider or use a local
 model endpoint in Preferences > Model.
+
+Preferences > Model also asks OpenRouter which providers serve a model, but only when
+the API URL is an OpenRouter address and the model is written as `author/model`.
+The request runs when Preferences loads, after a 320 ms pause while you edit the
+Model or API URL field, and when you press Refresh. Zana sends an HTTPS GET to
+`openrouter.ai` with the author and model name in the URL path (any `:variant`
+suffix is removed first) and a fixed User-Agent. It sends no API key, prompt,
+transcript or audio. A partly typed `author/model` name can be sent if typing
+pauses for 320 ms.
 
 ## Local files and downloads
 
@@ -128,7 +138,7 @@ transcript. Zana does not send usage analytics or telemetry to a Zana service.
 - Screen Recording: lets Voicebot capture a screenshot when you ask it to look
   at your screen, and automatically on each turn while `auto_screenshot` is
   enabled (auto-capture pauses whenever Secure Event Input or a password /
-  credential field is focused, or if Accessibility permission is off). It is not
+  credential field is focused, if Accessibility permission is off, or if the focused field cannot be read). It is not
   required for voice conversations. If access is denied, Zana provides a Screen
   Recording Settings recovery path and checks again after you grant access; a
   relaunch is not required.

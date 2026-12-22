@@ -109,7 +109,7 @@ OPENROUTER_API_KEY=... OPENROUTER_MODEL=...   # only used when Preferences > Mod
 - **Tools**: `see_screen`, `look_at_screen` (vision model; its
   `screen-<conversation-id>.jpg` is removed when that conversation ends; when
   `auto_screenshot` is on, a fresh main-display screenshot also attaches
-  automatically on each turn unless a password field is focused),
+  automatically on each turn unless a password field is focused or its focus cannot be read),
   `inspect_ui` (reads the frontmost or named app's Accessibility tree into a
   numbered table; never lists password fields), `ui_action` (presses, focuses,
   clicks, or types into `#N` background-first via Accessibility with stale-target

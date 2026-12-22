@@ -178,6 +178,27 @@ class UiControlTests(unittest.TestCase):
         now[0] += 61.0
         self.assertFalse(gate.consume_if_confirmed(key, current_turn_seq=6, last_user_text="Yes"))
 
+    def test_refusal_disarms_pending_confirmation_and_only_the_very_next_turn_confirms(self):
+        now = [100.0]
+        gate = ui_control.ConfirmationGate(ttl=60.0, clock=lambda: now[0])
+        key = ui_control.element_confirm_key("press", "t-1", 5)
+
+        # A refusal on the next turn disarms the challenge, so a later "yes" cannot revive it.
+        gate.record(key, turn_seq=3, target="#5 Button 'Delete'")
+        gate.observe_user_turn(4, "No, cancel that")
+        gate.observe_user_turn(5, "Yes, go ahead")
+        self.assertFalse(gate.consume_if_confirmed(key, current_turn_seq=5, last_user_text="Yes, go ahead"))
+
+        # A "yes" two turns after the prompt is too late.
+        gate.record(key, turn_seq=3, target="#5 Button 'Delete'")
+        self.assertFalse(gate.consume_if_confirmed(key, current_turn_seq=5, last_user_text="Yes, go ahead"))
+
+        # The very next turn that affirms keeps the challenge armed until it is used once.
+        gate.record(key, turn_seq=3, target="#5 Button 'Delete'")
+        gate.observe_user_turn(4, "Yes, go ahead")
+        self.assertTrue(gate.consume_if_confirmed(key, current_turn_seq=4, last_user_text="Yes, go ahead"))
+        self.assertFalse(gate.consume_if_confirmed(key, current_turn_seq=4, last_user_text="Yes, go ahead"))
+
     def test_validate_screenshot_path_enforces_home_containment_and_conversation_id(self):
         conv_id = "0123456789abcdef0123456789abcdef"
         with tempfile.TemporaryDirectory(prefix="zana-ui-shot-") as tmp:

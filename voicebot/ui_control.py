@@ -98,9 +98,9 @@ class ConfirmationGate:
     """Host-side single-use confirmation challenge so prompt injection cannot self-confirm.
 
     When Rust returns `needs_confirmation=True`, record a challenge bound to the current
-    `user_turn_seq` and target key. Only a subsequent verified user turn that explicitly
-    affirms can authorize a matching retry (within `ttl` seconds), and each challenge is
-    consumed once.
+    `user_turn_seq` and target key. Only the very next verified user turn that explicitly
+    affirms can authorize a matching retry (within `ttl` seconds); any other user turn
+    disarms the challenge, and each challenge is consumed once.
     """
 
     def __init__(self, ttl: float = CONFIRM_TTL_SECONDS, clock=time.monotonic) -> None:
@@ -119,6 +119,12 @@ class ConfirmationGate:
     def clear(self) -> None:
         self._pending = None
 
+    def observe_user_turn(self, turn_seq: int, user_text: str) -> None:
+        """Disarm the challenge unless this is the very next user turn and it clearly affirms."""
+        pending = self._pending
+        if pending and not (turn_seq == pending["turn_seq"] + 1 and user_affirmed_confirmation(user_text)):
+            self._pending = None
+
     def is_confirmed(self, key: str, current_turn_seq: int, last_user_text: str) -> bool:
         pending = self._pending
         if not pending:
@@ -126,8 +132,8 @@ class ConfirmationGate:
         if self.clock() > pending["expires_at"]:
             self._pending = None
             return False
-        # Must be a later user turn than the turn that triggered the confirmation prompt.
-        if current_turn_seq <= pending["turn_seq"]:
+        # Only the very next user turn after the turn that triggered the prompt may confirm it.
+        if current_turn_seq != pending["turn_seq"] + 1:
             return False
         if pending["key"] != key:
             return False
@@ -353,6 +359,18 @@ def remove_file_quietly(path: Path | None) -> None:
         os.unlink(path)
     except OSError:
         pass
+
+
+def remove_late_capture(capture: Any, home_dir: str | Path, conversation_id: str) -> None:
+    """Delete the screenshot a capture wrote after its turn had stopped waiting for the result."""
+    if capture.cancelled() or capture.exception() is not None:
+        return
+    try:
+        late = json.loads(capture.result())
+    except (TypeError, ValueError):
+        return
+    if isinstance(late, dict):
+        remove_file_quietly(validate_screenshot_path(str(late.get("path") or ""), home_dir, conversation_id))
 
 
 AUTO_SCREENSHOT_NOTE = (

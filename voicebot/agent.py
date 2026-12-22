@@ -99,6 +99,7 @@ SAY = "\n(Now answer concisely in plain spoken words.)"
 RECALL_IDLE_MINUTES = 10
 RECALL_SECONDS = 8.0  # tool and compaction recall: nobody is waiting on a reply
 IDLE_RECALL_SECONDS = 3.0  # recall on a live turn holds the reply, so it gives up sooner
+SCREENSHOT_WAIT_SECONDS = 3.0  # the turn's auto-screenshot never stalls a reply past this
 RECALLED = "What you remember that bears on this (from your recall; use it, never read it out):\n"
 MUTED = ("You are muted: nothing you say or describe is heard, so work quietly. Keep working and calling tools; "
          "call unmute() first whenever the user needs to hear you, like when the work is done.")
@@ -669,6 +670,7 @@ class Voicebot(Agent):
             TRANSCRIPT.mark_read()
         self.last_heard = now
         self.user_turn_seq += 1
+        self.ui_confirm.observe_user_turn(self.user_turn_seq, heard)
         debug("heard", text=heard, action="answering", unread_chars=len(extra),
               voice_match=None if score is None else round(score, 2))
         return extra
@@ -682,18 +684,21 @@ class Voicebot(Agent):
         if not self.auto_screenshot:
             return None, None
         started = time.monotonic()
+        # Own task, shielded below: a timeout must not cancel the RPC, so its late result still names the file.
+        capture = asyncio.create_task(zana(
+            "zana.ui_screenshot",
+            json.dumps({"conversation_id": self.conversation_id, "silent": True}),
+        ))
         try:
-            raw = await asyncio.wait_for(
-                zana(
-                    "zana.ui_screenshot",
-                    json.dumps({"conversation_id": self.conversation_id, "silent": True}),
-                ),
-                timeout=3.0,
-            )
+            raw = await asyncio.wait_for(asyncio.shield(capture), timeout=SCREENSHOT_WAIT_SECONDS)
             shot = json.loads(raw)
         except Exception as exc:  # noqa: BLE001 - auto-screenshot must never break a turn
             debug("screen", action="auto_skipped", reason=str(exc)[:160])
             return None, None
+        finally:
+            if not capture.done():
+                conv_id = self.conversation_id
+                capture.add_done_callback(lambda done: ui_control.remove_late_capture(done, HOME, conv_id))
         if not isinstance(shot, dict) or shot.get("error"):
             return None, None
         if shot.get("paused"):
@@ -1458,7 +1463,7 @@ class Voicebot(Agent):
         if act == "type" and not text:
             return "text is required when action is 'type'." + SAY
         key = ui_control.element_confirm_key(act, table_id, element_id)
-        confirmed = self.ui_confirm.is_confirmed(key, self.user_turn_seq, self.last_user_text)
+        confirmed = self.ui_confirm.consume_if_confirmed(key, self.user_turn_seq, self.last_user_text)
         payload = json.dumps({
             "table_id": table_id.strip(),
             "element_id": int(element_id),
@@ -1473,8 +1478,6 @@ class Voicebot(Agent):
             return msg + SAY
         if parsed.get("stale_target"):
             return msg
-        if confirmed:
-            self.ui_confirm.clear()
         return msg + SAY
 
     @function_tool()
@@ -1552,7 +1555,7 @@ class Voicebot(Agent):
         """
         act = action.strip().lower()
         key = ui_control.mouse_confirm_key(act, x, y, x2, y2, norm=norm)
-        confirmed = self.ui_confirm.is_confirmed(key, self.user_turn_seq, self.last_user_text)
+        confirmed = self.ui_confirm.consume_if_confirmed(key, self.user_turn_seq, self.last_user_text)
         payload = json.dumps({
             "action": act,
             "x": x,
@@ -1571,8 +1574,6 @@ class Voicebot(Agent):
             return msg + SAY
         if parsed.get("stale_target"):
             return msg
-        if confirmed:
-            self.ui_confirm.clear()
         return msg + SAY
 
     @function_tool()

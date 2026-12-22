@@ -1559,6 +1559,13 @@ impl ElementFingerprint {
     }
 }
 
+/// True when `(x, y)` lies inside `frame` (`[left, top, width, height]`, edges included).
+#[cfg(any(target_os = "macos", test))]
+pub fn point_in_frame(x: f64, y: f64, frame: [f64; 4]) -> bool {
+    let [left, top, width, height] = frame;
+    (left..=left + width).contains(&x) && (top..=top + height).contains(&y)
+}
+
 pub fn verify_fingerprint(
     expected: &ElementFingerprint,
     live: &ElementFingerprint,
@@ -2883,28 +2890,56 @@ mod mac {
         use arboard::Clipboard;
         let mut clipboard =
             Clipboard::new().map_err(|e| format!("Failed to access clipboard: {e}"))?;
-        let previous = clipboard.get_text().ok();
+        // ponytail: keeps text, or one image when there is no text. File lists and other clipboard types are
+        // lost; arboard has no file-list API, so NSPasteboard item copy is the upgrade if that matters.
+        let previous_text = clipboard.get_text().ok();
+        let previous_image = if previous_text.is_none() {
+            clipboard.get_image().ok()
+        } else {
+            None
+        };
         clipboard
             .set_text(text)
             .map_err(|e| format!("Failed to set clipboard: {e}"))?;
         std::thread::sleep(Duration::from_millis(40));
-        let output = std::process::Command::new("osascript")
+        let pasted = std::process::Command::new("osascript")
             .args([
                 "-e",
                 r#"tell application "System Events" to keystroke "v" using command down"#,
             ])
-            .output()
-            .map_err(|e| format!("Failed to paste via System Events: {e}"))?;
+            .output();
         std::thread::sleep(Duration::from_millis(100));
-        if let Some(prev) = previous {
+        // Never clear: with nothing saved, the pasted text stays rather than wiping what was there.
+        if let Some(prev) = previous_text {
             let _ = clipboard.set_text(prev);
-        } else {
-            let _ = clipboard.clear();
+        } else if let Some(image) = previous_image {
+            let _ = clipboard.set_image(image);
         }
+        let output = pasted.map_err(|e| format!("Failed to paste via System Events: {e}"))?;
         if !output.status.success() {
             return Err(
                 "Failed to paste text; check Automation permission for System Events.".into(),
             );
+        }
+        Ok(())
+    }
+
+    /// Before Cmd+V: keyboard focus must be the field just clicked (same app, its frame holds the
+    /// click point) and must not be a secure or credential-looking field. Fails closed.
+    fn focus_allows_paste(x: f64, y: f64, target_pid: i32) -> Result<(), String> {
+        const UNKNOWN: &str = "Could not confirm the focused field is the target; not pasting.";
+        let sys = CfOwned::from_raw(unsafe { AXUIElementCreateSystemWide() } as CFTypeRef)
+            .ok_or_else(|| UNKNOWN.to_string())?;
+        set_ax_timeout(sys.as_ax());
+        let focused =
+            ax_copy_attr(sys.as_ax(), "AXFocusedUIElement").ok_or_else(|| UNKNOWN.to_string())?;
+        set_ax_timeout(focused.as_ax());
+        let frame = ax_bounds(focused.as_ax()).ok_or_else(|| UNKNOWN.to_string())?;
+        if ax_pid(focused.as_ax()) != Some(target_pid) || !point_in_frame(x, y, frame) {
+            return Err(UNKNOWN.into());
+        }
+        if element_or_ancestor_is_sensitive(focused) {
+            return Err("Refusing to paste into a password or credential field.".into());
         }
         Ok(())
     }
@@ -2924,16 +2959,27 @@ mod mac {
             ));
         }
 
+        // No AX hit test means the control under the point is unknown: only an explicit confirmation may act.
+        let unidentified = || -> Result<Option<String>, UiActionResult> {
+            if confirmed {
+                Ok(None)
+            } else {
+                Err(UiActionResult::confirm(
+                    "Could not identify the control under this point; ask the user to confirm first.",
+                    None,
+                ))
+            }
+        };
         let Some(sys) = CfOwned::from_raw(unsafe { AXUIElementCreateSystemWide() } as CFTypeRef)
         else {
-            return Ok(None);
+            return unidentified();
         };
         set_ax_timeout(sys.as_ax());
         let mut hit: AXUIElementRef = std::ptr::null_mut();
         let err =
             unsafe { AXUIElementCopyElementAtPosition(sys.as_ax(), x as f32, y as f32, &mut hit) };
         if err != 0 || hit.is_null() {
-            return Ok(None);
+            return unidentified();
         }
         let leaf = CfOwned::from_raw(hit as CFTypeRef).unwrap();
         set_ax_timeout(leaf.as_ax());
@@ -3167,6 +3213,9 @@ mod mac {
                 }
                 post_mouse_click(cx, cy, false, 1)?;
                 std::thread::sleep(Duration::from_millis(40));
+                if let Err(why) = focus_allows_paste(cx, cy, live_fp.pid) {
+                    return Ok(UiActionResult::failed("blocked", why));
+                }
                 paste_into_focused(text)?;
                 Ok(UiActionResult::success(
                     "click-paste",
@@ -3267,9 +3316,9 @@ mod mac {
         }
     }
 
-    /// Fail-closed check: true when macOS Secure Event Input is active or the focused UI element
-    /// (or an immediate ancestor / linked AXTitleUIElement) is a password or credential field so
-    /// automatic turn screenshots pause instead of capturing secrets.
+    /// Fail-closed check: true when macOS Secure Event Input is active, when the focused UI element
+    /// (or an immediate ancestor / linked AXTitleUIElement) is a password or credential field, or when
+    /// the focused element cannot be read, so automatic turn screenshots pause instead of capturing secrets.
     fn focused_field_is_sensitive() -> bool {
         if unsafe { IsSecureEventInputEnabled() } {
             return true;
@@ -3279,13 +3328,18 @@ mod mac {
         }
         let Some(sys) = CfOwned::from_raw(unsafe { AXUIElementCreateSystemWide() } as CFTypeRef)
         else {
-            return false;
+            return true;
         };
         set_ax_timeout(sys.as_ax());
         let Some(focused) = ax_copy_attr(sys.as_ax(), "AXFocusedUIElement") else {
-            return false;
+            return true;
         };
-        let mut cur = Some(focused);
+        element_or_ancestor_is_sensitive(focused)
+    }
+
+    /// True when `start` or one of its three nearest ancestors is a secure or credential-looking field.
+    fn element_or_ancestor_is_sensitive(start: CfOwned) -> bool {
+        let mut cur = Some(start);
         for _ in 0..3 {
             let Some(node) = cur else { break };
             set_ax_timeout(node.as_ax());
@@ -3654,6 +3708,15 @@ mod tests {
             ..base.clone()
         };
         assert!(verify_fingerprint(&base, &disabled).is_err());
+    }
+
+    #[test]
+    fn paste_guard_frame_check_needs_the_click_point_inside_the_focused_frame() {
+        let frame = [100.0, 200.0, 50.0, 20.0];
+        assert!(point_in_frame(125.0, 210.0, frame));
+        assert!(point_in_frame(100.0, 200.0, frame));
+        assert!(!point_in_frame(99.0, 210.0, frame));
+        assert!(!point_in_frame(125.0, 221.0, frame));
     }
 
     #[test]

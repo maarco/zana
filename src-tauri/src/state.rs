@@ -114,7 +114,7 @@ fn default_voicebot_transcript_retention_days() -> u32 {
 }
 
 fn default_voicebot_auto_screenshot() -> bool {
-    true
+    false
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -145,7 +145,8 @@ pub struct Settings {
     /// Days of Voicebot transcript retained locally; older dated lines are pruned at conversation start
     #[serde(default = "default_voicebot_transcript_retention_days")]
     pub voicebot_transcript_retention_days: u32,
-    /// Automatically attach a fresh main-display screenshot on each user turn (pauses on password fields).
+    /// Automatically attach a fresh main-display screenshot on each user turn (off by default; pauses on
+    /// password fields or when the focused field cannot be read).
     #[serde(default = "default_voicebot_auto_screenshot")]
     pub voicebot_auto_screenshot: bool,
 }
@@ -221,7 +222,7 @@ impl Default for Settings {
             voicebot_orb_design: "original".to_string(),
             voicebot_mood_minutes: 3,
             voicebot_transcript_retention_days: DEFAULT_VOICEBOT_TRANSCRIPT_RETENTION_DAYS,
-            voicebot_auto_screenshot: true,
+            voicebot_auto_screenshot: false,
         }
     }
 }
@@ -272,5 +273,12 @@ mod tests {
             settings.voicebot_transcript_retention_days,
             MAX_VOICEBOT_TRANSCRIPT_RETENTION_DAYS
         );
+    }
+
+    #[test]
+    fn voicebot_auto_screenshot_is_off_by_default_even_when_the_key_is_missing() {
+        assert!(!Settings::default().voicebot_auto_screenshot);
+        let upgraded: Settings = serde_json::from_str("{}").unwrap();
+        assert!(!upgraded.voicebot_auto_screenshot);
     }
 }
