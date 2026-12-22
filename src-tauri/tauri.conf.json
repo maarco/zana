@@ -12,6 +12,7 @@
     "resources": {
       "../voicebot/agent.py": "voicebot/agent.py",
       "../voicebot/prompt_guidance.py": "voicebot/prompt_guidance.py",
+      "../voicebot/recall.py": "voicebot/recall.py",
       "../voicebot/tool_guidance.md": "voicebot/tool_guidance.md",
       "../voicebot/voice_server.py": "voicebot/voice_server.py",
       "../voicebot/generation_health.py": "voicebot/generation_health.py",
@@ -23,6 +24,7 @@
       "../voicebot/retention.py": "voicebot/retention.py",
       "../voicebot/fillers.py": "voicebot/fillers.py",
       "../voicebot/orb_state.py": "voicebot/orb_state.py",
+      "../voicebot/ui_control.py": "voicebot/ui_control.py",
       "../voicebot/voiceprint.py": "voicebot/voiceprint.py",
       "../voicebot/updater.py": "voicebot/updater.py",
       "../voicebot/system_prompt.default.md": "voicebot/system_prompt.default.md",
@@ -121,6 +123,14 @@
             "core:event:allow-emit",
             "core:window:allow-close",
             "shell:allow-open"
+          ]
+        },
+        {
+          "identifier": "overlay-capability",
+          "description": "Click-through screen annotation overlay capabilities",
+          "windows": ["voicebot-overlay"],
+          "permissions": [
+            "core:event:allow-listen"
           ]
         }
       ]

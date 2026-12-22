@@ -202,9 +202,11 @@ var(--background);
       width: 230px;
       flex: 0 0 230px;
     }
-    select:focus, input:focus {
+    select:focus:not(:focus-visible), input:focus:not(:focus-visible) {
       outline: none;
-      background-color: var(--accent);
+    }
+    select:focus, input:focus {
+      background-color: oklch(0.305 0 0);
     }
     .toggle {
       position: relative;
@@ -352,8 +354,70 @@ var(--background);
     .inline-status.ok {
       color: var(--ok);
     }
+    .inline-status.warn {
+      color: #e5b567;
+    }
     .inline-status.error {
       color: var(--destructive);
+    }
+    .toggle.disabled {
+      opacity: 0.42;
+      cursor: not-allowed;
+    }
+    .setting-desc.error {
+      color: var(--destructive);
+    }
+    .setting-desc.warn {
+      color: #e5b567;
+    }
+    .provider-group {
+      display: grid;
+      gap: 8px;
+    }
+    .provider-group[hidden] {
+      display: none;
+    }
+    .provider-field select {
+      width: 100%;
+      min-width: 0;
+    }
+    .provider-picker-row {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      min-width: 0;
+    }
+    .provider-picker-row select {
+      flex: 1 1 auto;
+      min-width: 0;
+      width: 100%;
+    }
+    .provider-toggle-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 10px 12px;
+      background: var(--card);
+      border: 0;
+      border-radius: var(--radius);
+      transition: background-color .12s;
+    }
+    .provider-toggle-row:hover {
+      background: oklch(0.205 0 0);
+    }
+    .provider-test-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      min-width: 0;
+    }
+    .provider-test-row .inline-status {
+      text-align: left;
+      flex: 1 1 auto;
+      min-width: 0;
+      overflow-wrap: anywhere;
     }
     button {
       padding: 7px 14px;
@@ -374,7 +438,7 @@ var(--background);
       white-space: nowrap;
     }
     .btn-secondary:hover {
-      background: var(--accent);
+      background: oklch(0.315 0 0);
     }
     .btn-primary {
       background: var(--primary);
@@ -580,17 +644,17 @@ var(--background);
             <div class="setting-desc">Stored locally in Zana settings</div>
           </div>
           <div class="secret-field">
-            <input type="password" id="rewrite-api-key" placeholder="sk-...">
-            <button type="button" id="rewrite-api-key-reveal" aria-controls="rewrite-api-key" title="Show or hide the key">Show</button>
+            <input type="password" id="rewrite-api-key" aria-label="API Key" placeholder="sk-...">
+            <button type="button" id="rewrite-api-key-reveal" aria-controls="rewrite-api-key" aria-pressed="false" aria-label="Show API key" title="Show or hide the key">Show</button>
           </div>
         </div>
 
         <div class="provider-field">
           <div>
             <div class="setting-label">Model</div>
-            <div class="setting-desc">The chat model Voicebot talks with, for example nvidia/nemotron-3.5-super-vl:free</div>
+            <div class="setting-desc">The chat model Voicebot talks with, for example deepseek/deepseek-v4.1-flash-1214</div>
           </div>
-          <input type="text" id="rewrite-model" value="gpt-4o-mini">
+          <input type="text" id="rewrite-model" aria-label="Model" value="gpt-4o-mini">
         </div>
 
         <div class="provider-field">
@@ -598,7 +662,7 @@ var(--background);
             <div class="setting-label">API URL</div>
             <div class="setting-desc">OpenAI-compatible chat completions endpoint: OpenRouter, OpenAI or a local server</div>
           </div>
-          <input type="url" id="rewrite-api-url" value="https://api.openai.com/v1/chat/completions">
+          <input type="url" id="rewrite-api-url" aria-label="API URL" value="https://api.openai.com/v1/chat/completions">
         </div>
 
         <div class="provider-field">
@@ -606,7 +670,7 @@ var(--background);
             <div class="setting-label">Reasoning</div>
             <div class="setting-desc">How much the model thinks before it answers. Low keeps replies quick; Off works on OpenRouter only; Default sends nothing and leaves it to the model.</div>
           </div>
-          <select id="model-reasoning">
+          <select id="model-reasoning" aria-label="Reasoning">
             <option value="default">Default</option>
             <option value="off">Off</option>
             <option value="low">Low</option>
@@ -620,7 +684,59 @@ var(--background);
             <div class="setting-label">Vision Model</div>
             <div class="setting-desc">Reads screenshots when Voicebot looks at your screen; empty uses the chat model</div>
           </div>
-          <input type="text" id="vision-model" spellcheck="false" placeholder="Same as the chat model">
+          <input type="text" id="vision-model" aria-label="Vision Model" spellcheck="false" placeholder="Same as the chat model">
+        </div>
+
+        <div class="provider-group" id="openrouter-provider-group" hidden>
+          <div class="provider-field">
+            <div>
+              <div class="setting-label">OpenRouter Provider</div>
+              <div class="setting-desc" id="openrouter-provider-desc">Pin this model to one OpenRouter provider instead of bouncing between hosts</div>
+            </div>
+            <div style="display: grid; gap: 6px; min-width: 0;">
+              <div class="provider-picker-row">
+                <select id="openrouter-provider" aria-label="OpenRouter provider">
+                  <option value="">Auto (OpenRouter default)</option>
+                </select>
+                <button class="btn-secondary" type="button" id="openrouter-providers-refresh" title="Reload available OpenRouter providers for this model">Refresh</button>
+              </div>
+              <div class="setting-desc" id="openrouter-providers-meta" role="status" hidden></div>
+            </div>
+          </div>
+
+          <div class="provider-toggle-row">
+            <div class="setting-copy">
+              <div class="setting-label">Allow Fallbacks</div>
+              <div class="setting-desc" id="openrouter-fallbacks-desc">Fall back to another healthy provider if the pinned one is unavailable</div>
+            </div>
+            <div class="toggle active" id="openrouter-allow-fallbacks"></div>
+          </div>
+
+          <div class="provider-field">
+            <div>
+              <div class="setting-label">Provider Sort</div>
+              <div class="setting-desc">How OpenRouter orders providers for routing or fallback</div>
+            </div>
+            <select id="openrouter-provider-sort" aria-label="OpenRouter provider sort">
+              <option value="">Default</option>
+              <option value="throughput">Highest throughput (tokens/s)</option>
+              <option value="latency">Lowest latency (time to first token)</option>
+              <option value="price">Lowest price</option>
+            </select>
+          </div>
+
+          <div class="provider-field">
+            <div>
+              <div class="setting-label">Verify Provider</div>
+              <div class="setting-desc">Sends a quick test request and shows which OpenRouter provider answered and how long it took</div>
+            </div>
+            <div class="provider-test-row">
+              <div class="inline-status" id="test-provider-status" role="status"></div>
+              <button class="btn-secondary" type="button" id="test-provider-button" onclick="testOpenRouterProvider()">
+                Test Provider
+              </button>
+            </div>
+          </div>
         </div>
 
         <div class="provider-field">
@@ -628,11 +744,11 @@ var(--background);
             <div class="setting-label">AI Connection</div>
             <div class="setting-desc">Sends the request Voicebot sends, with these fields, before you save</div>
           </div>
-          <div style="display: grid; gap: 6px; justify-items: end;">
+          <div class="provider-test-row">
+            <div class="inline-status" id="test-ai-status" role="status"></div>
             <button class="btn-secondary" id="test-ai-button" onclick="testAiConnection()">
               Test AI
             </button>
-            <div class="inline-status" id="test-ai-status" role="status"></div>
           </div>
         </div>
       </div>
@@ -684,7 +800,7 @@ var(--background);
   <script>
     // Toggle switches
     document.querySelectorAll('.toggle').forEach(toggle => {
-      const label = toggle.closest('.setting-row')?.querySelector('.setting-label')?.textContent.trim();
+      const label = toggle.closest('.setting-row, .provider-toggle-row')?.querySelector('.setting-label')?.textContent.trim();
       toggle.setAttribute('role', 'switch');
       toggle.tabIndex = 0;
       if (label) toggle.setAttribute('aria-label', label);
@@ -692,6 +808,7 @@ var(--background);
       sync();
       new MutationObserver(sync).observe(toggle, { attributes: true, attributeFilter: ['class'] });
       toggle.addEventListener('click', () => {
+        if (toggle.classList.contains('disabled')) return;
         toggle.classList.toggle('active');
         if (!toggle.closest('[data-section="voicebot"]')) markDirty();
       });
@@ -909,6 +1026,8 @@ var(--background);
       const show = input.type === 'password';
       input.type = show ? 'text' : 'password';
       event.currentTarget.textContent = show ? 'Hide' : 'Show';
+      event.currentTarget.setAttribute('aria-pressed', String(show));
+      event.currentTarget.setAttribute('aria-label', show ? 'Hide API key' : 'Show API key');
     });
 
     function setSaveStatus(message, type = '') {
@@ -951,12 +1070,398 @@ var(--background);
       }
     }
 
+    const DEEPSEEK_V4_1_FLASH_DEFAULT_PIN = {
+      order: ['together'],
+      allow_fallbacks: true,
+      sort: 'throughput',
+    };
+    let providerPins = {};
+    let openrouterProviderCache = new Map();
+    let providerFetchSeq = 0;
+    let providerFetchTimer = null;
+
+    function isOpenRouterUrl(url) {
+      const raw = String(url || '').trim();
+      if (!raw) return false;
+      try {
+        const parsed = new URL(raw);
+        if (parsed.protocol.toLowerCase() !== 'https:' || parsed.username || parsed.password) {
+          return false;
+        }
+        const host = parsed.hostname.toLowerCase();
+        return host === 'openrouter.ai' || host.endsWith('.openrouter.ai');
+      } catch {
+        return false;
+      }
+    }
+
+    function normalizeProviderSlug(raw) {
+      return String(raw || '')
+        .split('/')
+        .map(part => part.trim().toLowerCase().replace(/\s+/g, '-'))
+        .filter(Boolean)
+        .join('/');
+    }
+
+    function isDeepSeekV41Flash(model) {
+      const base = String(model || '').trim().toLowerCase().split(':')[0];
+      return base === 'deepseek/deepseek-v4.1-flash-1214' || base.startsWith('deepseek/deepseek-v4.1-flash');
+    }
+
+    function findPinKey(model) {
+      const trimmed = String(model || '').trim();
+      if (!trimmed) return null;
+      if (Object.prototype.hasOwnProperty.call(providerPins, trimmed)) return trimmed;
+      const lower = trimmed.toLowerCase();
+      return Object.keys(providerPins).find(k => k.trim().toLowerCase() === lower) || null;
+    }
+
+    function effectivePinForModel(model) {
+      const key = findPinKey(model);
+      if (key) {
+        const pin = providerPins[key] || {};
+        const order = Array.isArray(pin.order)
+          ? pin.order.map(normalizeProviderSlug).filter(Boolean)
+          : [];
+        return {
+          order,
+          allow_fallbacks: pin.allow_fallbacks !== false,
+          sort: typeof pin.sort === 'string' ? pin.sort.trim().toLowerCase() : '',
+        };
+      }
+      if (isDeepSeekV41Flash(model)) {
+        return {
+          order: [...DEEPSEEK_V4_1_FLASH_DEFAULT_PIN.order],
+          allow_fallbacks: DEEPSEEK_V4_1_FLASH_DEFAULT_PIN.allow_fallbacks,
+          sort: DEEPSEEK_V4_1_FLASH_DEFAULT_PIN.sort,
+        };
+      }
+      return { order: [], allow_fallbacks: true, sort: '' };
+    }
+
+    function currentModelName() {
+      return String(document.getElementById('rewrite-model')?.value || '').trim();
+    }
+
+    function currentApiUrl() {
+      return String(document.getElementById('rewrite-api-url')?.value || '').trim();
+    }
+
+    function clearModelTestStatuses() {
+      setInlineStatus('test-provider-status', '');
+      setInlineStatus('test-ai-status', '');
+    }
+
+    function setProviderMeta(text, tone = '') {
+      const meta = document.getElementById('openrouter-providers-meta');
+      if (!meta) return;
+      meta.textContent = text || '';
+      meta.className = tone ? `setting-desc ${tone}` : 'setting-desc';
+      meta.hidden = !text;
+    }
+
+    function updateAllowFallbacksAvailability(selectedSlug) {
+      const toggle = document.getElementById('openrouter-allow-fallbacks');
+      const desc = document.getElementById('openrouter-fallbacks-desc');
+      if (!toggle) return;
+      const isAuto = !normalizeProviderSlug(selectedSlug);
+      toggle.classList.toggle('disabled', isAuto);
+      toggle.setAttribute('aria-disabled', String(isAuto));
+      if (isAuto) {
+        toggle.classList.add('active');
+      }
+      if (desc) {
+        desc.textContent = isAuto
+          ? 'OpenRouter routes automatically across healthy providers'
+          : 'Fall back to another healthy provider if the pinned one is unavailable';
+      }
+    }
+
+    function updateSelectedProviderHint(providers, selectedSlug, countMeta) {
+      const desired = normalizeProviderSlug(selectedSlug);
+      const selectedItem = desired
+        ? (providers || []).find(item => normalizeProviderSlug(item.slug) === desired)
+        : null;
+      if (selectedItem && selectedItem.supportsTools === false) {
+        setProviderMeta('Note: this provider does not advertise tool calling for Voicebot.', 'warn');
+        return;
+      }
+      if (countMeta) {
+        setProviderMeta(countMeta);
+      }
+    }
+
+    function populateProviderSelect(providers, selectedSlug, { isDefaultPin = false, loaded = false } = {}) {
+      const select = document.getElementById('openrouter-provider');
+      if (!select) return;
+      const desired = normalizeProviderSlug(selectedSlug);
+      select.textContent = '';
+      select.append(new Option('Auto (OpenRouter default)', ''));
+      let found = !desired;
+      for (const item of providers || []) {
+        const slug = normalizeProviderSlug(item.slug);
+        if (!slug) continue;
+        const parts = [item.name || slug];
+        if (typeof item.promptPerMillion === 'number' && Number.isFinite(item.promptPerMillion)) {
+          const price = item.promptPerMillion === 0
+            ? 'Free'
+            : `$${item.promptPerMillion.toFixed(item.promptPerMillion < 0.1 ? 3 : 2)}/M in`;
+          parts.push(price);
+        }
+        if (item.supportsTools === false) {
+          parts.push('no tools');
+        }
+        const label = parts.length > 1 ? `${parts[0]} (${parts.slice(1).join(', ')})` : parts[0];
+        select.append(new Option(label, slug));
+        if (slug === desired) found = true;
+      }
+      if (desired && !found) {
+        const suffix = loaded ? 'not listed for this model' : (isDefaultPin ? 'default pin' : 'saved pin');
+        select.append(new Option(`${desired} (${suffix})`, desired));
+      }
+      select.value = desired;
+      updateAllowFallbacksAvailability(desired);
+    }
+
+    function renderPinControlsForModel(model) {
+      const hasExplicitPin = Boolean(findPinKey(model));
+      const pin = effectivePinForModel(model);
+      const selected = pin.order[0] || '';
+      const cacheKey = model.toLowerCase();
+      const loaded = openrouterProviderCache.has(cacheKey);
+      const cached = loaded ? openrouterProviderCache.get(cacheKey) : [];
+      populateProviderSelect(cached, selected, {
+        isDefaultPin: !hasExplicitPin && isDeepSeekV41Flash(model),
+        loaded,
+      });
+      const fallbackToggle = document.getElementById('openrouter-allow-fallbacks');
+      if (fallbackToggle && selected) {
+        fallbackToggle.classList.toggle('active', pin.allow_fallbacks !== false);
+      }
+      setFieldValue('openrouter-provider-sort', pin.sort || '');
+      const desc = document.getElementById('openrouter-provider-desc');
+      if (desc) {
+        desc.textContent = model
+          ? `Pin ${model} to one OpenRouter provider instead of bouncing between hosts`
+          : 'Pin this model to one OpenRouter provider instead of bouncing between hosts';
+      }
+      const refreshBtn = document.getElementById('openrouter-providers-refresh');
+      if (refreshBtn) {
+        refreshBtn.disabled = !model || !model.includes('/');
+      }
+    }
+
+    function syncCurrentPinFromControls() {
+      const model = currentModelName();
+      if (!model) return;
+      const existingKey = findPinKey(model);
+      const existing = existingKey ? providerPins[existingKey] : null;
+      const existingOrder = Array.isArray(existing?.order)
+        ? existing.order.map(normalizeProviderSlug).filter(Boolean)
+        : [];
+      const selected = normalizeProviderSlug(document.getElementById('openrouter-provider')?.value || '');
+      updateAllowFallbacksAvailability(selected);
+      let order = [];
+      if (selected) {
+        order = existingOrder[0] === selected ? existingOrder : [selected];
+      }
+      const allowFallbacks = !selected
+        ? true
+        : (document.getElementById('openrouter-allow-fallbacks')?.classList.contains('active') ?? true);
+      const sort = String(document.getElementById('openrouter-provider-sort')?.value || '').trim().toLowerCase();
+
+      if (existingKey && existingKey !== model) {
+        delete providerPins[existingKey];
+      }
+      const isDefaultAuto = order.length === 0 && allowFallbacks && !sort;
+      if (isDefaultAuto && !isDeepSeekV41Flash(model)) {
+        delete providerPins[model];
+      } else {
+        providerPins[model] = {
+          order,
+          allow_fallbacks: allowFallbacks,
+          sort,
+        };
+      }
+      const cacheKey = model.toLowerCase();
+      if (openrouterProviderCache.has(cacheKey)) {
+        const cached = openrouterProviderCache.get(cacheKey);
+        const countLabel = cached.length
+          ? `${cached.length} ${cached.length === 1 ? 'provider' : 'providers'} available`
+          : 'No active providers listed for this model.';
+        updateSelectedProviderHint(cached, selected, countLabel);
+      }
+      clearModelTestStatuses();
+    }
+
+    async function refreshOpenRouterProviders(force = false) {
+      const seq = ++providerFetchSeq;
+      const group = document.getElementById('openrouter-provider-group');
+      const refreshBtn = document.getElementById('openrouter-providers-refresh');
+      const select = document.getElementById('openrouter-provider');
+      const apiUrl = currentApiUrl();
+      const openrouter = isOpenRouterUrl(apiUrl);
+      if (group) group.hidden = !openrouter;
+      if (!openrouter) {
+        if (refreshBtn) {
+          refreshBtn.disabled = false;
+          refreshBtn.textContent = 'Refresh';
+        }
+        if (select) select.disabled = false;
+        setProviderMeta('');
+        return;
+      }
+
+      const model = currentModelName();
+      renderPinControlsForModel(model);
+      if (!model || !model.includes('/')) {
+        if (refreshBtn) {
+          refreshBtn.disabled = true;
+          refreshBtn.textContent = 'Refresh';
+        }
+        if (select) select.disabled = false;
+        setProviderMeta(model ? 'Enter an OpenRouter model as author/model to load its providers.' : '');
+        return;
+      }
+
+      const cacheKey = model.toLowerCase();
+      if (!force && openrouterProviderCache.has(cacheKey)) {
+        const cached = openrouterProviderCache.get(cacheKey);
+        const pin = effectivePinForModel(model);
+        const selected = pin.order[0] || '';
+        populateProviderSelect(cached, selected, {
+          isDefaultPin: !findPinKey(model) && isDeepSeekV41Flash(model),
+          loaded: true,
+        });
+        if (refreshBtn) {
+          refreshBtn.disabled = false;
+          refreshBtn.textContent = 'Refresh';
+        }
+        if (select) select.disabled = false;
+        const countLabel = cached.length
+          ? `${cached.length} ${cached.length === 1 ? 'provider' : 'providers'} available`
+          : 'No active providers listed for this model.';
+        updateSelectedProviderHint(cached, selected, countLabel);
+        return;
+      }
+
+      if (!window.__TAURI__) return;
+
+      if (refreshBtn) {
+        refreshBtn.disabled = true;
+        refreshBtn.textContent = 'Loading...';
+      }
+      if (select) select.disabled = true;
+      setProviderMeta('Loading providers...');
+
+      try {
+        const { invoke } = window.__TAURI__.core;
+        const result = await invoke('list_openrouter_providers', { model, apiUrl });
+        if (seq !== providerFetchSeq) return;
+        const providers = Array.isArray(result.providers) ? result.providers : [];
+        const selected = effectivePinForModel(model).order[0] || '';
+        const isDefaultPin = !findPinKey(model) && isDeepSeekV41Flash(model);
+        if (result.error) {
+          setProviderMeta(result.error, 'error');
+          populateProviderSelect([], selected, { isDefaultPin, loaded: false });
+        } else {
+          openrouterProviderCache.set(cacheKey, providers);
+          populateProviderSelect(providers, selected, { isDefaultPin, loaded: true });
+          const countLabel = providers.length
+            ? `${providers.length} ${providers.length === 1 ? 'provider' : 'providers'} available`
+            : 'No active providers listed for this model.';
+          updateSelectedProviderHint(providers, selected, countLabel);
+        }
+      } catch (e) {
+        if (seq !== providerFetchSeq) return;
+        setProviderMeta(`Could not load providers: ${e}`, 'error');
+      } finally {
+        if (seq === providerFetchSeq) {
+          if (refreshBtn) {
+            refreshBtn.disabled = !currentModelName().includes('/');
+            refreshBtn.textContent = 'Refresh';
+          }
+          if (select) select.disabled = false;
+        }
+      }
+    }
+
+    function scheduleOpenRouterProvidersRefresh() {
+      clearTimeout(providerFetchTimer);
+      ++providerFetchSeq;
+      clearModelTestStatuses();
+      const refreshBtn = document.getElementById('openrouter-providers-refresh');
+      const select = document.getElementById('openrouter-provider');
+      if (refreshBtn) refreshBtn.textContent = 'Refresh';
+      if (select) select.disabled = false;
+      const openrouter = isOpenRouterUrl(currentApiUrl());
+      const group = document.getElementById('openrouter-provider-group');
+      if (group) group.hidden = !openrouter;
+      if (!openrouter) {
+        if (refreshBtn) refreshBtn.disabled = false;
+        setProviderMeta('');
+        return;
+      }
+      const model = currentModelName();
+      renderPinControlsForModel(model);
+      if (!openrouterProviderCache.has(model.toLowerCase())) {
+        setProviderMeta('');
+      }
+      providerFetchTimer = setTimeout(() => { refreshOpenRouterProviders(false); }, 320);
+    }
+
+    document.getElementById('rewrite-model')?.addEventListener('input', scheduleOpenRouterProvidersRefresh);
+    document.getElementById('rewrite-api-url')?.addEventListener('input', scheduleOpenRouterProvidersRefresh);
+    document.getElementById('rewrite-api-key')?.addEventListener('input', clearModelTestStatuses);
+    document.getElementById('model-reasoning')?.addEventListener('change', clearModelTestStatuses);
+    document.getElementById('vision-model')?.addEventListener('input', clearModelTestStatuses);
+    document.getElementById('openrouter-provider')?.addEventListener('change', syncCurrentPinFromControls);
+    document.getElementById('openrouter-provider-sort')?.addEventListener('change', syncCurrentPinFromControls);
+    document.getElementById('openrouter-allow-fallbacks')?.addEventListener('click', syncCurrentPinFromControls);
+    document.getElementById('openrouter-providers-refresh')?.addEventListener('click', () => {
+      refreshOpenRouterProviders(true);
+    });
+
+    async function testOpenRouterProvider() {
+      const button = document.getElementById('test-provider-button');
+      setInlineStatus('test-provider-status', 'Testing provider...');
+      button.disabled = true;
+
+      if (!window.__TAURI__) {
+        setInlineStatus('test-provider-status', 'Only available in the desktop app.', 'error');
+        button.disabled = false;
+        return;
+      }
+
+      try {
+        const { invoke } = window.__TAURI__.core;
+        const result = await invoke('test_openrouter_provider', {
+          preferences: collectPreferences()
+        });
+        if (!result.success) {
+          setInlineStatus('test-provider-status', result.message || 'Provider test failed', 'error');
+        } else if (result.matchedPin === false) {
+          setInlineStatus('test-provider-status', result.message || 'Fell back to another provider', 'warn');
+        } else {
+          setInlineStatus('test-provider-status', result.message || 'Provider responded', 'ok');
+        }
+      } catch (e) {
+        setInlineStatus('test-provider-status', String(e), 'error');
+      } finally {
+        button.disabled = false;
+      }
+    }
+
     function applyPreferences(prefs) {
       setFieldValue('rewrite-api-key', prefs.rewriteApiKey);
       setFieldValue('rewrite-model', prefs.rewriteModel);
       setFieldValue('rewrite-api-url', prefs.rewriteApiUrl);
       setFieldValue('model-reasoning', prefs.modelReasoning || 'default');
       setFieldValue('vision-model', prefs.visionModel);
+      providerPins = prefs.providerPins && typeof prefs.providerPins === 'object'
+        ? JSON.parse(JSON.stringify(prefs.providerPins))
+        : {};
+      refreshOpenRouterProviders(false);
     }
 
     function collectPreferences() {
@@ -965,7 +1470,8 @@ var(--background);
         rewriteModel: document.getElementById('rewrite-model').value,
         rewriteApiUrl: document.getElementById('rewrite-api-url').value,
         modelReasoning: document.getElementById('model-reasoning').value,
-        visionModel: document.getElementById('vision-model').value
+        visionModel: document.getElementById('vision-model').value,
+        providerPins: providerPins
       };
     }
 

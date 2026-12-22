@@ -307,6 +307,54 @@ class CompactionTests(unittest.IsolatedAsyncioTestCase):
                              for item in bot.chat_ctx.items), 1)
         await self.assert_followup_runs(bot, session, model)
 
+    async def test_default_compaction_threshold_is_doubled_to_24000_chars(self):
+        self.assertEqual(agent_module.COMPACT_CHARS, 24000)
+
+        def make_bot(chars: int):
+            bot = Voicebot.__new__(Voicebot)
+            ctx = llm.ChatContext.empty()
+            ctx.add_message(role="user", content="x" * chars)
+            Agent.__init__(bot, instructions="Test", chat_ctx=ctx)
+            bot.compact_chars = agent_module.COMPACT_CHARS
+            bot.compact_at = bot.compact_chars
+            bot.compacting = False
+            return bot
+
+        # 15,000 chars (above the old 12,000 cutoff) must NOT trigger compaction now.
+        under = make_bot(15000)
+        under.maybe_compact()
+        self.assertFalse(under.compacting)
+
+        # Past 24,000 chars triggers compaction when no turn is in flight.
+        over = make_bot(25000)
+        triggered = asyncio.Event()
+
+        async def fake_compact():
+            triggered.set()
+
+        with patch.object(over, "compact", side_effect=fake_compact):
+            over.maybe_compact()
+            self.assertTrue(over.compacting)
+            await asyncio.wait_for(triggered.wait(), timeout=2)
+
+    async def test_compaction_waits_when_tool_call_is_in_flight(self):
+        ctx = llm.ChatContext.empty()
+        ctx.add_message(role="user", content="x" * 25000)
+        bot, _session, _model = await self.start_bot(ctx)
+        bot.compact_chars = agent_module.COMPACT_CHARS
+        bot.compact_at = bot.compact_chars
+        bot.compacting = False
+
+        # Append an outstanding tool call without output to the live chat context.
+        current = bot.chat_ctx.copy()
+        current.items.append(llm.FunctionCall(name="check_status", call_id="inflight", arguments="{}"))
+        await bot.update_chat_ctx(current)
+
+        # Outstanding tool call must block compaction so the loop is never dropped mid-turn.
+        self.assertTrue(bot.turn_in_flight())
+        bot.maybe_compact()
+        self.assertFalse(bot.compacting)
+
 
 if __name__ == "__main__":
     unittest.main()

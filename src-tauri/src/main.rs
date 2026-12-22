@@ -270,6 +270,8 @@ fn main() {
             commands::get_preferences,
             commands::save_preferences,
             commands::test_ai_connection,
+            commands::list_openrouter_providers,
+            commands::test_openrouter_provider,
             commands::get_voicebot_config,
             commands::set_voicebot_terminal,
             commands::set_voicebot_context_command,
@@ -280,6 +282,12 @@ fn main() {
             commands::set_voicebot_setting,
             commands::voicebot_self_settings,
             commands::voicebot_screenshot,
+            commands::voicebot_ui_screenshot,
+            commands::voicebot_ui_elements,
+            commands::voicebot_ui_act,
+            commands::voicebot_ui_mouse,
+            voicebot_ui_draw,
+            voicebot_overlay_snapshot,
             commands::save_voicebot_prompt,
             commands::save_voicebot_mcp,
             commands::voicebot_status,
@@ -300,6 +308,7 @@ fn main() {
         .expect("error while building tauri application")
         .run(|_app, event| {
             if let tauri::RunEvent::Exit = event {
+                let _ = Zana_app::ui_control::clear_overlay_state();
                 Zana_app::voicebot::stop();
             }
         });
@@ -321,6 +330,11 @@ fn start_voicebot(app: &tauri::AppHandle, settings: &Zana_app::state::Settings) 
     #[cfg(target_os = "macos")]
     if let Err(error) = create_voicebot_debug_panel(app) {
         log::error!("The Voicebot Debug panel could not be created: {error}");
+    }
+
+    #[cfg(target_os = "macos")]
+    if let Err(error) = create_voicebot_overlay_panel(app) {
+        log::error!("The Voicebot screen overlay panel could not be created: {error}");
     }
 
     let (width, height) = (220.0, 220.0);
@@ -440,6 +454,208 @@ fn create_voicebot_debug_panel(app: &tauri::AppHandle) -> Result<(), Box<dyn std
 #[cfg(target_os = "macos")]
 static VOICEBOT_DEBUG_PANEL: StdMutex<Option<tauri_nspanel::PanelHandle<tauri::Wry>>> =
     StdMutex::new(None);
+
+#[cfg(target_os = "macos")]
+static VOICEBOT_OVERLAY_PANEL: StdMutex<Option<tauri_nspanel::PanelHandle<tauri::Wry>>> =
+    StdMutex::new(None);
+
+#[cfg(target_os = "macos")]
+fn fit_overlay_panel_to_main_screen(panel: &tauri_nspanel::PanelHandle<tauri::Wry>) {
+    use cocoa::base::{id, nil};
+    use cocoa::foundation::NSRect;
+    use objc::rc::autoreleasepool;
+    use objc::{class, msg_send, sel, sel_impl};
+
+    autoreleasepool(|| {
+        let ns_panel = panel.as_panel() as *const _ as id;
+        unsafe {
+            let screens: id = msg_send![class!(NSScreen), screens];
+            let count: usize = if screens == nil {
+                0
+            } else {
+                msg_send![screens, count]
+            };
+            if count > 0 {
+                let primary: id = msg_send![screens, objectAtIndex: 0usize];
+                if primary != nil {
+                    let frame: NSRect = msg_send![primary, frame];
+                    let _: () = msg_send![ns_panel, setFrame: frame display: true];
+                }
+            }
+            let _: () = msg_send![ns_panel, setIgnoresMouseEvents: true];
+        }
+    });
+}
+
+#[cfg(target_os = "macos")]
+fn create_voicebot_overlay_panel(app: &tauri::AppHandle) -> Result<(), Box<dyn std::error::Error>> {
+    use panel::OverlayPanel;
+    use tauri::{WebviewUrl, WebviewWindowBuilder};
+    use tauri_nspanel::panel::{NSWindowCollectionBehavior, NSWindowStyleMask};
+
+    let (width, height) = if let Ok(Some(monitor)) = app.primary_monitor() {
+        let scale = monitor.scale_factor();
+        let size = monitor.size().to_logical::<f64>(scale);
+        (size.width, size.height)
+    } else {
+        (1440.0, 900.0)
+    };
+
+    let window = WebviewWindowBuilder::new(
+        app,
+        "voicebot-overlay",
+        WebviewUrl::App("overlay.html".into()),
+    )
+    .title("Voicebot Overlay")
+    .visible(false)
+    .position(0.0, 0.0)
+    .inner_size(width, height)
+    .resizable(false)
+    .decorations(false)
+    .transparent(true)
+    .shadow(false)
+    .always_on_top(true)
+    .focused(false)
+    .visible_on_all_workspaces(true)
+    .skip_taskbar(true)
+    .build()?;
+
+    let _ = window.set_ignore_cursor_events(true);
+
+    let panel = window.to_panel::<OverlayPanel>()?;
+    panel.set_floating_panel(true);
+    panel.set_hides_on_deactivate(false);
+    panel.set_style_mask(NSWindowStyleMask::NonactivatingPanel);
+    panel.set_collection_behavior(
+        NSWindowCollectionBehavior::CanJoinAllSpaces
+            | NSWindowCollectionBehavior::FullScreenAuxiliary,
+    );
+    // Sit above normal and fullscreen windows, directly beneath Zana's orb (1000).
+    panel.set_level(999);
+    fit_overlay_panel_to_main_screen(&panel);
+    {
+        use cocoa::base::id;
+        use objc::{msg_send, sel, sel_impl};
+        let ns_panel = panel.as_panel() as *const _ as id;
+        let wn: i64 = unsafe { msg_send![ns_panel, windowNumber] };
+        Zana_app::ui_control::register_overlay_window_number(wn);
+    }
+    panel.hide();
+    *VOICEBOT_OVERLAY_PANEL.lock().unwrap() = Some(panel);
+    Ok(())
+}
+
+static LAST_PUSHED_OVERLAY_GEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static OVERLAY_TIMER_GEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+fn push_overlay_update(app: &tauri::AppHandle, update: Zana_app::ui_control::OverlayUpdate) {
+    use std::sync::atomic::Ordering;
+    use tauri::Emitter;
+
+    let gen = update.generation;
+    let prev = LAST_PUSHED_OVERLAY_GEN.fetch_max(gen, Ordering::SeqCst);
+    if gen < prev {
+        return;
+    }
+    let empty = update.items.is_empty();
+
+    #[cfg(target_os = "macos")]
+    {
+        if empty {
+            // Emit empty first so overlay.html fades annotations out smoothly, then hide the panel.
+            let _ = app.emit_to("voicebot-overlay", "voicebot-overlay-update", &update);
+            let app_handle = app.clone();
+            tauri::async_runtime::spawn(async move {
+                tokio::time::sleep(std::time::Duration::from_millis(360)).await;
+                if LAST_PUSHED_OVERLAY_GEN.load(Ordering::SeqCst) != gen {
+                    return;
+                }
+                let _ = app_handle.run_on_main_thread(move || {
+                    if LAST_PUSHED_OVERLAY_GEN.load(Ordering::SeqCst) != gen {
+                        return;
+                    }
+                    if let Ok(guard) = VOICEBOT_OVERLAY_PANEL.lock() {
+                        if let Some(panel) = guard.as_ref() {
+                            panel.hide();
+                        }
+                    }
+                });
+            });
+        } else {
+            // Order the panel front first so entrance animations always paint visibly on screen.
+            let app_handle = app.clone();
+            let _ = app.run_on_main_thread(move || {
+                if LAST_PUSHED_OVERLAY_GEN.load(Ordering::SeqCst) > gen {
+                    return;
+                }
+                if let Ok(guard) = VOICEBOT_OVERLAY_PANEL.lock() {
+                    if let Some(panel) = guard.as_ref() {
+                        fit_overlay_panel_to_main_screen(panel);
+                        panel.order_front_regardless();
+                    }
+                }
+                let _ = app_handle.emit_to("voicebot-overlay", "voicebot-overlay-update", &update);
+            });
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = empty;
+        let _ = app.emit_to("voicebot-overlay", "voicebot-overlay-update", &update);
+    }
+}
+
+fn schedule_overlay_prune(app: tauri::AppHandle, wait: std::time::Duration) {
+    use std::sync::atomic::Ordering;
+    let my_gen = OVERLAY_TIMER_GEN.fetch_add(1, Ordering::SeqCst) + 1;
+    tauri::async_runtime::spawn(async move {
+        let mut delay = wait;
+        loop {
+            tokio::time::sleep(delay + std::time::Duration::from_millis(60)).await;
+            if OVERLAY_TIMER_GEN.load(Ordering::SeqCst) != my_gen {
+                break;
+            }
+            let (maybe_update, next_wait) = Zana_app::ui_control::prune_expired_overlay();
+            if let Some(update) = maybe_update {
+                let empty = update.items.is_empty();
+                push_overlay_update(&app, update);
+                if empty {
+                    break;
+                }
+            }
+            match next_wait {
+                Some(next) => delay = next,
+                None => break,
+            }
+        }
+    });
+}
+
+/// Snapshot of active screen annotations for overlay startup/reload sync.
+#[tauri::command]
+fn voicebot_overlay_snapshot() -> Zana_app::ui_control::OverlayUpdate {
+    Zana_app::ui_control::overlay_snapshot()
+}
+
+/// Draw or clear transparent click-through screen annotations on the main display.
+#[tauri::command]
+async fn voicebot_ui_draw(
+    app: tauri::AppHandle,
+    request: Zana_app::ui_control::OverlayRequest,
+) -> Result<Zana_app::ui_control::OverlayDrawResult, String> {
+    let (update, result, next_wait) =
+        tokio::task::spawn_blocking(move || Zana_app::ui_control::apply_overlay_request(&request))
+            .await
+            .map_err(|e| e.to_string())??;
+    push_overlay_update(&app, update);
+    if let Some(wait) = next_wait {
+        schedule_overlay_prune(app, wait);
+    } else {
+        // Cancel any in-flight prune timer when cleared.
+        OVERLAY_TIMER_GEN.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    }
+    Ok(result)
+}
 
 /// Voicebot's type-up tool: paste text at the active cursor.
 #[tauri::command]

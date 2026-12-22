@@ -138,6 +138,7 @@
           if (room !== activeRoom || participant !== agentParticipant) return;
           resetAgent();
           showState();
+          invoke('voicebot_ui_draw', { request: { shape: 'clear' } }).catch(() => {});
           waitForAgent(activeRoom);
         });
         activeRoom.on(LK.RoomEvent.ActiveSpeakersChanged, () => {
@@ -159,6 +160,7 @@
           room = null;
           resetAgent();
           showState();
+          invoke('voicebot_ui_draw', { request: { shape: 'clear' } }).catch(() => {});
           if (!leaving) setTimeout(() => connect().catch(fail), 2000);
         });
         activeRoom.registerRpcMethod('zana.paste', async ({ payload }) => {
@@ -167,6 +169,61 @@
         });
         activeRoom.registerRpcMethod('zana.screen', async () => invoke('voicebot_screen_context'));
         activeRoom.registerRpcMethod('zana.screenshot', async ({ payload }) => invoke('voicebot_screenshot', { conversationId: payload }));
+        activeRoom.registerRpcMethod('zana.ui_screenshot', async ({ payload }) => {
+          try {
+            let conversationId = payload;
+            let silent = false;
+            if (payload && payload.trim().startsWith('{')) {
+              const parsed = JSON.parse(payload);
+              conversationId = parsed.conversation_id;
+              silent = Boolean(parsed.silent);
+            }
+            return JSON.stringify(await invoke('voicebot_ui_screenshot', { conversationId, silent }));
+          } catch (e) {
+            return JSON.stringify({ error: String(e) });
+          }
+        });
+        activeRoom.registerRpcMethod('zana.ui_elements', async ({ payload }) => {
+          try {
+            const args = payload ? JSON.parse(payload) : {};
+            return JSON.stringify(await invoke('voicebot_ui_elements', {
+              app: args.app || null,
+              limit: args.limit ?? null,
+            }));
+          } catch (e) {
+            return JSON.stringify({ error: String(e) });
+          }
+        });
+        activeRoom.registerRpcMethod('zana.ui_act', async ({ payload }) => {
+          try {
+            const args = JSON.parse(payload || '{}');
+            return JSON.stringify(await invoke('voicebot_ui_act', {
+              tableId: args.table_id,
+              elementId: args.element_id,
+              action: args.action,
+              text: args.text ?? null,
+              confirmed: Boolean(args.confirmed),
+            }));
+          } catch (e) {
+            return JSON.stringify({ error: String(e) });
+          }
+        });
+        activeRoom.registerRpcMethod('zana.ui_mouse', async ({ payload }) => {
+          try {
+            const request = JSON.parse(payload || '{}');
+            return JSON.stringify(await invoke('voicebot_ui_mouse', { request }));
+          } catch (e) {
+            return JSON.stringify({ error: String(e) });
+          }
+        });
+        activeRoom.registerRpcMethod('zana.ui_draw', async ({ payload }) => {
+          try {
+            const request = JSON.parse(payload || '{}');
+            return JSON.stringify(await invoke('voicebot_ui_draw', { request }));
+          } catch (e) {
+            return JSON.stringify({ error: String(e) });
+          }
+        });
         activeRoom.registerRpcMethod('zana.mute', async () => { muted = true; await applyMic(); return 'microphone off'; });
         // Test hook: accepts the five wire states and the legacy "speaking" alias.
         activeRoom.registerRpcMethod('zana.preview_state', async ({ payload }) => {
@@ -306,6 +363,7 @@
       restarting = true;
       setTimeout(() => { restarting = false; }, 3000);
       leaving = true;
+      invoke('voicebot_ui_draw', { request: { shape: 'clear' } }).catch(() => {});
       const oldRoom = room;
       try {
         if (oldRoom) await oldRoom.disconnect();

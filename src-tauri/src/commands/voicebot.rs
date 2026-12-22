@@ -330,10 +330,18 @@ pub fn apply_setting(
             settings.voicebot_terminal = false;
             change("Terminal tool off".into(), false)
         }
+        "auto_screenshot" => {
+            let on = on_off(value)?;
+            settings.voicebot_auto_screenshot = on;
+            change(
+                format!("Auto-screenshot {}", if on { "on" } else { "off" }),
+                false,
+            )
+        }
         _ => Err(format!(
             "{name} is not a setting Voicebot can change; it can change voice, model, reasoning, \
              vision_model, thinking_sounds, thinking_sound_lines, remake_sounds_days, \
-             mic_check_minutes, orb_design, mood_minutes and terminal (off only)"
+             mic_check_minutes, orb_design, mood_minutes, auto_screenshot and terminal (off only)"
         )),
     }
 }
@@ -385,6 +393,7 @@ pub async fn voicebot_self_settings(
         "transcript_retention_days": s.voicebot_transcript_retention_days,
         "orb_designs": ORB_DESIGNS,
         "terminal": s.voicebot_terminal,
+        "auto_screenshot": s.voicebot_auto_screenshot,
         "voice_print": home.join("voiceprint.npy").is_file(),
     }))
 }
@@ -396,6 +405,62 @@ pub async fn voicebot_screenshot(conversation_id: String) -> Result<String, Stri
         .await
         .map_err(|e| e.to_string())?
         .map(|p| p.display().to_string())
+}
+
+/// Capture the main display screenshot together with image and logical display dimensions.
+#[tauri::command]
+pub async fn voicebot_ui_screenshot(
+    conversation_id: String,
+    silent: Option<bool>,
+) -> Result<crate::ui_control::UiScreenshot, String> {
+    let silent = silent.unwrap_or(false);
+    tokio::task::spawn_blocking(move || crate::ui_control::ui_screenshot(&conversation_id, silent))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+/// Walk the target (or frontmost) app's Accessibility tree and return a numbered UI table.
+#[tauri::command]
+pub async fn voicebot_ui_elements(
+    app: Option<String>,
+    limit: Option<usize>,
+) -> Result<crate::ui_control::UiTable, String> {
+    let cap = limit.unwrap_or(crate::ui_control::DEFAULT_ELEMENT_LIMIT);
+    tokio::task::spawn_blocking(move || crate::ui_control::inspect_elements(app.as_deref(), cap))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+/// Act on a numbered element from the latest Accessibility snapshot (background-first).
+#[tauri::command]
+pub async fn voicebot_ui_act(
+    table_id: String,
+    element_id: usize,
+    action: String,
+    text: Option<String>,
+    confirmed: Option<bool>,
+) -> Result<crate::ui_control::UiActionResult, String> {
+    tokio::task::spawn_blocking(move || {
+        crate::ui_control::act_element(
+            &table_id,
+            element_id,
+            &action,
+            text.as_deref(),
+            confirmed.unwrap_or(false),
+        )
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// Perform a coordinate-based mouse action (click, double_click, right_click, move, drag, scroll).
+#[tauri::command]
+pub async fn voicebot_ui_mouse(
+    request: crate::ui_control::MouseActionRequest,
+) -> Result<crate::ui_control::UiActionResult, String> {
+    tokio::task::spawn_blocking(move || crate::ui_control::mouse_action(&request))
+        .await
+        .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -627,6 +692,11 @@ mod tests {
         apply_setting(&mut s, "mood_minutes", "10").unwrap();
         assert_eq!(s.voicebot_mood_minutes, 10);
         assert!(apply_setting(&mut s, "mood_minutes", "0").is_err());
+        apply_setting(&mut s, "auto_screenshot", "off").unwrap();
+        assert!(!s.voicebot_auto_screenshot);
+        apply_setting(&mut s, "auto_screenshot", "on").unwrap();
+        assert!(s.voicebot_auto_screenshot);
+        assert!(apply_setting(&mut s, "auto_screenshot", "maybe").is_err());
     }
 
     #[test]
