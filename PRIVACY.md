@@ -53,6 +53,24 @@ policies apply; Zana cannot control what that provider keeps. API keys are
 stored in Zana's local settings. You can change the provider or use a local
 model endpoint in Preferences > Model.
 
+### Background memory pass
+
+When a conversation ends, Voicebot sends the transcript lines written since its
+last pass to the same chat model you selected in Preferences > Model, and asks it
+to keep only durable facts: preferences, corrections, decisions, project facts,
+and open loops. The model's answer is stored locally in `memories.md`, and later
+conversations can bring those facts up through recall. This means transcript
+text is sent to your model provider at the end of a conversation as well as
+during it, even if you said nothing that needed a reply.
+
+The pass is bounded and skipped when little is new: it needs at least 60 unread
+transcript lines, reads at most 1,200 lines per pass, and catches up on a large
+backlog over several conversations. It keeps its cursor in `.memory-cursor` and
+writes one line per run to `logs/memory-pass.log`. If the model call fails, the
+cursor does not move and the same lines are retried after the next conversation.
+Use Preferences > Data & Privacy > Remove All Zana Data, or delete `memories.md`,
+to clear what the pass has stored.
+
 ## Local files and downloads
 
 Voicebot stores its files in `~/Library/Application Support/Zana/voicebot/`.
@@ -68,6 +86,8 @@ keeps at most 20 MB, each terminal job log keeps at most 5 MB, and prompt histor
 keeps the 20 newest prompt backups. Transcript search reads bounded chunks off the
 agent event loop; age pruning removes only dated transcript lines, while Clear
 Transcript removes all local transcript text and resets its unread marker.
+`memories.md` and `.memory-cursor` hold what the background memory pass distilled
+and how far it has read; `logs/memory-pass.log` keeps at most 1 MB.
 
 The complete macOS write inventory is:
 

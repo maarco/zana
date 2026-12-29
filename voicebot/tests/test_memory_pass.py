@@ -1,0 +1,168 @@
+"""The background memory pass: cursor handling, the prompt contract, and reconciliation with settings."""
+import asyncio
+import os
+import sys
+import tempfile
+import unittest
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(__file__)))
+
+from memory_pass import (  # noqa: E402
+    build_prompt,
+    merge,
+    parse_reply,
+    pending,
+    read_cursor,
+    read_memories_text,
+    run,
+    write_cursor,
+)
+
+
+def write_transcript(home, lines):
+    path = os.path.join(home, "transcript.md")
+    with open(path, "w", encoding="utf-8") as f:
+        for index in range(lines):
+            f.write(f"[2026-12-29 10:00:{index % 60:02d}] User: line {index}\n")
+    return path
+
+
+class MemoryPassTest(unittest.TestCase):
+    def setUp(self):
+        self._dir = tempfile.TemporaryDirectory()
+        self.home = self._dir.name
+
+    def tearDown(self):
+        self._dir.cleanup()
+
+    def ask_with(self, reply, seen=None):
+        async def ask(system, user):
+            if seen is not None:
+                seen.append((system, user))
+            return reply
+        return ask
+
+    def test_cursor_starts_at_zero_and_round_trips(self):
+        self.assertEqual(read_cursor(self.home), 0)
+        write_cursor(self.home, 42)
+        self.assertEqual(read_cursor(self.home), 42)
+
+    def test_unreadable_cursor_is_zero(self):
+        with open(os.path.join(self.home, ".memory-cursor"), "w") as f:
+            f.write("not a number")
+        self.assertEqual(read_cursor(self.home), 0)
+
+    def test_pending_returns_only_new_lines(self):
+        write_transcript(self.home, 10)
+        first = os.path.getsize(os.path.join(self.home, "transcript.md"))
+        write_cursor(self.home, first)
+        with open(os.path.join(self.home, "transcript.md"), "a", encoding="utf-8") as f:
+            f.write("[2026-12-29 11:00:00] User: the new line\n")
+        text, count, start, end = pending(self.home)
+        self.assertEqual(count, 1)
+        self.assertIn("the new line", text)
+        self.assertEqual(start, first)
+        self.assertEqual(end, os.path.getsize(os.path.join(self.home, "transcript.md")))
+
+    def test_cursor_past_a_pruned_transcript_starts_over(self):
+        write_transcript(self.home, 5)
+        write_cursor(self.home, 10_000)  # the retention window pruned the file under the cursor
+        text, count, _start, _end = pending(self.home)
+        self.assertEqual(count, 5)
+        self.assertIn("line 0", text)
+
+    def test_pending_is_bounded(self):
+        write_transcript(self.home, 50)
+        _text, count, _start, _end = pending(self.home, max_lines=10)
+        self.assertEqual(count, 10)
+
+    def test_too_few_lines_skips_without_calling_the_model(self):
+        write_transcript(self.home, 3)
+        seen = []
+        result = asyncio.run(run(self.ask_with("- never", seen), self.home, min_new_lines=60))
+        self.assertFalse(result["ran"])
+        self.assertEqual(result["reason"], "too-few-lines")
+        self.assertEqual(seen, [])
+        self.assertEqual(read_cursor(self.home), 0)
+
+    def test_failed_model_does_not_advance_the_cursor(self):
+        write_transcript(self.home, 80)
+
+        async def broken(system, user):
+            raise RuntimeError("provider down")
+
+        result = asyncio.run(run(broken, self.home, min_new_lines=1))
+        self.assertFalse(result["ran"])
+        self.assertEqual(result["reason"], "model-failed")
+        self.assertEqual(read_cursor(self.home), 0)
+
+    def test_successful_pass_writes_memories_and_advances_the_cursor(self):
+        write_transcript(self.home, 80)
+        seen = []
+        result = asyncio.run(run(self.ask_with("- Prefers short replies.\n- Ships on Fridays.",
+                                               seen), self.home, min_new_lines=1))
+        self.assertTrue(result["ran"])
+        self.assertEqual(result["kept"], 2)
+        stored = read_memories_text(self.home)
+        self.assertIn("Prefers short replies.", stored)
+        self.assertIn("Ships on Fridays.", stored)
+        self.assertEqual(read_cursor(self.home), os.path.getsize(os.path.join(self.home, "transcript.md")))
+        self.assertIn("You are the memory pass", seen[0][0])
+
+    def test_prompt_carries_settings_and_existing_memories(self):
+        system, user = build_prompt("- Prefers short replies.", "User: hello", {"name": "Carter", "voice": "Emma"})
+        self.assertIn("You are the memory pass", system)
+        self.assertIn("never speak", system)
+        self.assertIn("name: Carter", user)
+        self.assertIn("voice: Emma", user)
+        self.assertIn("Prefers short replies.", user)
+        self.assertIn("User: hello", user)
+
+    def test_prompt_tells_the_model_settings_win(self):
+        system, _user = build_prompt("", "x", {})
+        self.assertIn("current settings are the truth", system.lower())
+
+    def test_parse_separates_new_facts_from_removals(self):
+        new, removed = parse_reply("Sure.\n- likes tea\n! your name is Carter\n- likes tea\nNOTHING else")
+        self.assertEqual(new, ["likes tea"])
+        self.assertEqual(removed, ["your name is Carter"])
+
+    def test_parse_caps_new_facts(self):
+        new, _removed = parse_reply("\n".join(f"- fact {n}" for n in range(20)))
+        self.assertEqual(len(new), 6)
+
+    def test_merge_replaces_a_stale_fact(self):
+        stored = "## 2026-12-01 10:00\n- your name is Zana\n- likes tea"
+        out = merge(stored, ["your name is Carter"], ["your name is Zana"], now="2026-12-29 12:00")
+        self.assertNotIn("your name is Zana", out)
+        self.assertIn("your name is Carter", out)
+        self.assertIn("likes tea", out)
+
+    def test_merge_drops_a_section_that_lost_every_fact(self):
+        stored = "## 2026-12-01 10:00\n- your name is Zana\n\n## 2026-12-02 10:00\n- likes tea"
+        out = merge(stored, [], ["your name is Zana"], now="2026-12-29 12:00")
+        self.assertNotIn("2026-12-01", out)
+        self.assertIn("2026-12-02", out)
+
+    def test_merge_does_not_duplicate_a_known_fact(self):
+        out = merge("- likes tea", ["likes tea"], [], now="2026-12-29 12:00")
+        self.assertEqual(out.count("likes tea"), 1)
+
+    def test_merge_keeps_the_file_bounded_on_whole_lines(self):
+        stored = "\n".join(f"- fact {n} " + "x" * 200 for n in range(200))
+        out = merge(stored, ["brand new fact"], [], now="2026-12-29 12:00")
+        self.assertLessEqual(len(out), 16000)
+        self.assertIn("brand new fact", out)
+        self.assertTrue(out.startswith("- ") or out.startswith("## "))
+
+    def test_empty_reply_writes_nothing_but_advances(self):
+        write_transcript(self.home, 80)
+        result = asyncio.run(run(self.ask_with("NOTHING"), self.home, min_new_lines=1))
+        self.assertTrue(result["ran"])
+        self.assertEqual(result["kept"], 0)
+        self.assertEqual(read_memories_text(self.home), "")
+        self.assertGreater(read_cursor(self.home), 0)
+
+
+if __name__ == "__main__":
+    unittest.main()

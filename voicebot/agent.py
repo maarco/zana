@@ -63,6 +63,7 @@ from livekit.agents import (
 from livekit.agents.voice import room_io
 from livekit.agents.voice.agent_session import SessionConnectOptions
 from livekit.plugins import openai, silero
+from memory_pass import run as run_memory_pass
 from orb_state import OrbState
 from prompt_guidance import (
     assemble_instructions,
@@ -820,6 +821,39 @@ class Voicebot(Agent):
               text=briefing[:400])
         return briefing
 
+    async def memory_pass(self) -> None:
+        """Distil durable facts from the transcript into memories.md, using the model picked in Preferences.
+
+        Runs when a conversation ends (never during one), so it cannot compete with a reply. It builds its own
+        model client rather than reusing `self.session.llm`, because the session is already closing when this
+        runs. The pass keeps its own cursor, so a backlog is caught up over several conversations; recall.py
+        reads what it writes.
+        """
+        async def ask(system: str, user: str) -> str:
+            ctx = llm.ChatContext.empty()
+            ctx.add_message(role="system", content=system)
+            ctx.add_message(role="user", content=user)
+            reply = ""
+            async with make_llm().chat(chat_ctx=ctx) as stream:
+                async for chunk in stream:
+                    if chunk.delta and chunk.delta.content:
+                        reply += chunk.delta.content
+            return reply
+        config = read_json("config.json")
+        settings = {
+            "name": self.name,
+            "wake word": self.wake_word or "none",
+            "voice": config.get("voice") or "",
+            "chat model": (config.get("llm") or {}).get("model") or "",
+            "terminal tool": "on" if self.terminal else "off",
+        }
+        try:
+            result = await run_memory_pass(ask, HOME, settings)
+        except Exception as exc:  # noqa: BLE001 - the pass is a bonus; the next conversation tries again
+            debug("error", source="memory-pass", error=str(exc)[:300])
+            return
+        debug("memory-pass", **result)
+
     async def compact(self) -> None:
         """Summarize all but the last few turns with the chat model and move the summary into the instructions
         (one system message; a made-up assistant turn holding it led the model to write tool calls as text).
@@ -1491,9 +1525,18 @@ async def entrypoint(ctx: agents.JobContext):
         await agent.jobs.cleanup()
         remove_conversation_screenshot(HOME, agent.conversation_id)
 
+    async def start_memory_pass():
+        """Kick off the background memory pass after the drain, without making anyone wait on it."""
+        await cleanup_conversation()
+        asyncio.create_task(agent.memory_pass())
+
     # Shutdown and session close both await this one drain, so neither returns before the files are gone.
     cleanup_conversation = shared_once(drain_conversation)
     ctx.add_shutdown_callback(cleanup_conversation)
+    # The background memory pass starts only after the drain, and is never awaited: quitting Zana must not wait
+    # on a model call. It reads only the transcript lines written since its own cursor, so a pass cut short by
+    # quitting simply leaves those lines for the next conversation.
+    ctx.add_shutdown_callback(start_memory_pass)
     await agent.load_mcp()
 
     # With a voice print set up, only that voice interrupts (maybe_barge_in): the built-in rule, where any speech
