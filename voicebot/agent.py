@@ -479,7 +479,7 @@ class Voicebot(Agent):
         self.last_heard = 0.0
         self.last_user_text = ""
         self.user_turn_seq = 0
-        self.auto_screenshot = bool(config.get("auto_screenshot", True))
+        self.auto_screenshot = bool(config.get("auto_screenshot", False))
         self._pending_turn_image: tuple[int, str, str] | None = None
         self.ui_confirm = ui_control.ConfirmationGate()
         self.publish = publish

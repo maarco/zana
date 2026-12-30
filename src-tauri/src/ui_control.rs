@@ -2041,6 +2041,13 @@ mod mac {
         None
     }
 
+    /// Text of the separate label element a native form links to a field (`AXTitleUIElement`).
+    fn ax_linked_title(el: AXUIElementRef) -> Option<String> {
+        let linked = ax_copy_attr(el, "AXTitleUIElement")?;
+        set_ax_timeout(linked.as_ax());
+        ax_string(linked.as_ax(), "AXValue").or_else(|| ax_string(linked.as_ax(), "AXTitle"))
+    }
+
     fn ax_bool(el: AXUIElementRef, name: &str) -> Option<bool> {
         let val = ax_copy_attr(el, name)?;
         unsafe {
@@ -2536,6 +2543,8 @@ mod mac {
                         let role_desc = ax_string(node.as_ax(), "AXRoleDescription")
                             .and_then(|s| clean_text(&s, 80));
 
+                        let linked_title = ax_linked_title(node.as_ax());
+
                         let sensitive = is_sensitive_field(
                             &role,
                             subrole.as_deref(),
@@ -2544,6 +2553,7 @@ mod mac {
                                 label.as_deref(),
                                 placeholder.as_deref(),
                                 role_desc.as_deref(),
+                                linked_title.as_deref(),
                             ],
                         );
 
@@ -3350,10 +3360,7 @@ mod mac {
                 .or_else(|| ax_string(node.as_ax(), "AXHelp"));
             let placeholder = ax_string(node.as_ax(), "AXPlaceholderValue");
             let role_desc = ax_string(node.as_ax(), "AXRoleDescription");
-            let linked_title = ax_copy_attr(node.as_ax(), "AXTitleUIElement").and_then(|el| {
-                set_ax_timeout(el.as_ax());
-                ax_string(el.as_ax(), "AXValue").or_else(|| ax_string(el.as_ax(), "AXTitle"))
-            });
+            let linked_title = ax_linked_title(node.as_ax());
             if is_sensitive_field(
                 &role,
                 subrole.as_deref(),
