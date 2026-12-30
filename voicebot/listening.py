@@ -53,11 +53,56 @@ def clean(text: str, limit: int = 2500) -> str:
 
 
 _TOOL_NAME = re.compile(r"(?:tool_name:\s*|functions\.)([A-Za-z_][\w-]*)")
-TOOL_CALL_MARKERS = ("<|tool_call", "<tool_call", "<function=", "<｜DSML｜")
+_DSML_PIPE = r"[|｜]"
+_DSML_INVOKE = re.compile(
+    rf"<{_DSML_PIPE}DSML{_DSML_PIPE}\s*invoke\s+([^>]+)>(.*?)(?:</{_DSML_PIPE}DSML{_DSML_PIPE}\s*invoke>|$)",
+    re.S,
+)
+_DSML_PARAM = re.compile(
+    rf"<{_DSML_PIPE}DSML{_DSML_PIPE}\s*parameter\s+([^>]+)>(.*?)</{_DSML_PIPE}DSML{_DSML_PIPE}\s*parameter>",
+    re.S,
+)
+_DSML_ATTR = re.compile(r'([A-Za-z_][\w-]*)\s*=\s*(?:"([^"]*)"|\'([^\']*)\')')
+_DSML_BLOCKS = (
+    re.compile(
+        rf"<{_DSML_PIPE}DSML{_DSML_PIPE}\s*(?:function_)?calls\b[^>]*>.*?</{_DSML_PIPE}DSML{_DSML_PIPE}\s*(?:function_)?calls>",
+        re.S,
+    ),
+    re.compile(
+        rf"<{_DSML_PIPE}DSML{_DSML_PIPE}\s*invoke\b[^>]*>.*?</{_DSML_PIPE}DSML{_DSML_PIPE}\s*invoke>",
+        re.S,
+    ),
+    re.compile(
+        rf"<{_DSML_PIPE}DSML{_DSML_PIPE}\s*parameter\b[^>]*>.*?</{_DSML_PIPE}DSML{_DSML_PIPE}\s*parameter>",
+        re.S,
+    ),
+    re.compile(rf"</?{_DSML_PIPE}DSML{_DSML_PIPE}[^>]*>", re.S),
+)
+TOOL_CALL_MARKERS = ("<|tool_call", "<tool_call", "<function=", "<｜DSML｜", "<|DSML|", "</｜DSML｜", "</|DSML|")
 # Where written-out tool calls are complete: the rest of the stream is not read (DeepSeek can loop on
 # "</function>" after its DSML block for a minute, and the reply cannot be interrupted meanwhile).
-TOOL_CALL_END = re.compile(r"</｜DSML｜\s*\w*calls>")  # function_calls, or " calls" as deepseek-flash sends it
+TOOL_CALL_END = re.compile(rf"</{_DSML_PIPE}DSML{_DSML_PIPE}\s*\w*calls>")
 MAX_HELD = 20000  # characters of written-out tool calls before the stream is cut off as runaway
+
+
+def _parse_dsml_attrs(raw: str) -> dict[str, str]:
+    return {k.lower(): (dq if dq is not None else sq) for k, dq, sq in _DSML_ATTR.findall(raw)}
+
+
+def strip_dsml(text: str) -> str:
+    """Remove DeepSeek DSML tool-call blocks and stray DSML tags from user-facing text."""
+    if not text or "DSML" not in text:
+        return text
+    cleaned = text
+    for pat in _DSML_BLOCKS:
+        cleaned = pat.sub("", cleaned)
+    cleaned = re.sub(r"</function>", "", cleaned)
+    return re.sub(r"[ \t]{2,}", " ", cleaned).strip()
+
+
+def is_silent_say(text: str) -> bool:
+    """True when a tool call's `say` value requests silence (empty, lone '.', or punctuation-only)."""
+    return not any(ch.isalnum() for ch in (text or ""))
 
 
 def _arg_value(text: str):
@@ -109,15 +154,26 @@ def parse_text_tool_calls(text: str) -> list[tuple[str, str]]:
     for name, body in re.findall(r"<function=([\w.-]+)>(.*?)(?:</function>|$)", text, re.S):
         params = re.findall(r"<parameter=([\w.-]+)>(.*?)</parameter>", body, re.S)
         calls.append((name, json.dumps({k: _arg_value(v) for k, v in params}) if params else _json_after(body, 0)))
-    for name, body in re.findall(r'<｜DSML｜\s*invoke name="([\w.-]+)">(.*?)(?:</｜DSML｜\s*invoke>|$)', text, re.S):
-        params = re.findall(r'<｜DSML｜\s*parameter name="([\w.-]+)"(?: string="(\w+)")?>(.*?)</｜DSML｜\s*parameter>',
-                            body, re.S)
-        calls.append((name, json.dumps({k: v if raw == "true" else _arg_value(v) for k, raw, v in params})))
+    for raw_attrs, body in _DSML_INVOKE.findall(text):
+        invoke_attrs = _parse_dsml_attrs(raw_attrs)
+        name = invoke_attrs.get("name", "").strip()
+        if not name:
+            continue
+        parsed_params = {}
+        for p_raw_attrs, val in _DSML_PARAM.findall(body):
+            p_attrs = _parse_dsml_attrs(p_raw_attrs)
+            key = p_attrs.get("name", "").strip()
+            if not key:
+                continue
+            parsed_params[key] = val if p_attrs.get("string", "").lower() == "true" else _arg_value(val)
+        calls.append((name, json.dumps(parsed_params)))
     return calls
 
 
 def split_say(arguments: str) -> tuple[str, str]:
-    """The spoken "say" field of a tool call, and the arguments without it (the tool never sees it)."""
+    """The spoken "say" field of a tool call, and the arguments without it (the tool never sees it).
+    A single period (".") or punctuation-only value requests dead silence and returns "".
+    """
     try:
         args = json.loads(arguments or "{}")
     except ValueError:
@@ -125,6 +181,8 @@ def split_say(arguments: str) -> tuple[str, str]:
     if not isinstance(args, dict) or "say" not in args:
         return "", arguments
     say = str(args.pop("say") or "").strip()
+    if is_silent_say(say):
+        say = ""
     return say, json.dumps(args)
 
 
@@ -231,7 +289,8 @@ TOPICS = {
     "goodbye": ("goodbye", "stop listening", "go to sleep", "mute"),
     "mcp": ("mcp", "tool server", "tool servers", "plugin", "plugins"),
     "terminal": ("terminal", "command", "shell", "run a"),
-    "screen": ("screen", "screenshot", "what am i looking at", "window", "app am i"),
+    "screen": ("screen", "screenshot", "what am i looking at", "window", "app am i",
+               "circle", "highlight", "draw", "point at", "overlay", "annotate"),
     "debug": ("debug", "what are you doing", "logs", "why didn t you", "why did you"),
     "transcript": ("transcript", "what did i say", "what was i saying", "earlier", "conversation", "conversations",
                    "last time", "yesterday", "compact", "logs"),

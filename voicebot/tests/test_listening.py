@@ -10,8 +10,8 @@ from unittest.mock import patch
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 from listening import (ToolCallText, Transcript, clean, conversation_screenshot_path, heard_wake_word,
-                       is_goodbye, normalize_retention_days, parse_text_tool_calls, remove_conversation_screenshot,
-                       repeats, split_say, topics, wants_redo,  # noqa: E402
+                       is_goodbye, is_silent_say, normalize_retention_days, parse_text_tool_calls,
+                       remove_conversation_screenshot, repeats, split_say, strip_dsml, topics, wants_redo,  # noqa: E402
                        wants_voiceprint)
 
 
@@ -309,6 +309,50 @@ class MoreTextToolCallTest(unittest.TestCase):
         self.assertEqual(parse_text_tool_calls(split.held),
                          [("run_terminal", '{"command": "sed -n 520,640p a.html", "say": "Here is the panel"}')])
 
+    def test_reads_ascii_dsml_multiple_invokes_and_parameters(self):
+        dsml = (
+            '<|DSML|function_calls>\n'
+            '<|DSML|invoke name="draw_on_screen">\n'
+            '<|DSML|parameter name="shape" string="true">circle</|DSML|parameter>\n'
+            '<|DSML|parameter name="x" string="false">500</|DSML|parameter>\n'
+            '<|DSML|parameter string="false" name="y">250</|DSML|parameter>\n'
+            '<|DSML|parameter name="say" string="true">.</|DSML|parameter>\n'
+            '</|DSML|invoke>\n'
+            '<|DSML|invoke name="inspect_ui">\n'
+            '<|DSML|parameter name="app" string="true">Finder</|DSML|parameter>\n'
+            '<|DSML|parameter name="limit" string="false">20</|DSML|parameter>\n'
+            '<|DSML|parameter name="say" string="true">Checking Finder</|DSML|parameter>\n'
+            '</|DSML|invoke>\n'
+            '</|DSML|function_calls>'
+        )
+        split = ToolCallText()
+        spoken = split.feed("On it. " + dsml[:12]) + split.feed(dsml[12:]) + split.finish()
+        self.assertEqual(spoken, "On it. ")
+        self.assertTrue(split.done)
+        calls = parse_text_tool_calls(split.held)
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(calls[0][0], "draw_on_screen")
+        self.assertEqual(
+            split_say(calls[0][1]),
+            ("", '{"shape": "circle", "x": 500, "y": 250}'),
+        )
+        self.assertEqual(calls[1][0], "inspect_ui")
+        self.assertEqual(
+            split_say(calls[1][1]),
+            ("Checking Finder", '{"app": "Finder", "limit": 20}'),
+        )
+
+    def test_strip_dsml_removes_blocks_and_stray_tags_from_user_text(self):
+        text = (
+            'All set. <|DSML|function_calls><|DSML|invoke name="run_terminal">'
+            '<|DSML|parameter name="command" string="true">ls</|DSML|parameter>'
+            '</|DSML|invoke></|DSML|function_calls></function> Done.'
+        )
+        self.assertEqual(strip_dsml(text), "All set. Done.")
+        self.assertEqual(strip_dsml("Finished.</|DSML|function_calls>"), "Finished.")
+        self.assertEqual(strip_dsml("Finished.</｜DSML｜ calls>"), "Finished.")
+        self.assertEqual(strip_dsml("Normal text."), "Normal text.")
+
     def test_runaway_tool_call_text_stops_the_stream(self):
         split = ToolCallText()
         split.feed("<tool_call>x")
@@ -336,6 +380,15 @@ class SplitSayTest(unittest.TestCase):
                          ("Let me check your notes folder", '{"command": "ls ~/notes"}'))
         self.assertEqual(split_say('{"job": 1}'), ("", '{"job": 1}'))
         self.assertEqual(split_say("not json"), ("", "not json"))
+
+    def test_single_period_and_punctuation_only_say_are_dead_silent(self):
+        for silent in (".", " . ", "...", ". .", "", "   "):
+            with self.subTest(say=silent):
+                self.assertTrue(is_silent_say(silent))
+                say, args = split_say(f'{{"say": "{silent}", "command": "ls"}}')
+                self.assertEqual(say, "")
+                self.assertEqual(args, '{"command": "ls"}')
+        self.assertFalse(is_silent_say("Checking."))
 
 
 class RepeatsTest(unittest.TestCase):

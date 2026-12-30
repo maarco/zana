@@ -2,6 +2,8 @@
 import re
 from typing import AsyncIterable
 
+from listening import is_silent_say, strip_dsml
+
 _ONES = "zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen".split()
 _TENS = "_ _ twenty thirty forty fifty sixty seventy eighty ninety".split()
 _SCALES = [(10**9, "billion"), (10**6, "million"), (1000, "thousand"), (100, "hundred")]
@@ -54,6 +56,7 @@ _RULES = [
 
 
 def speakable(text: str) -> str:
+    text = strip_dsml(text)
     for pat, rep in _RULES:
         text = pat.sub(rep, text)
     return text
@@ -63,8 +66,9 @@ TOOL_SAY = "\x1f"  # starts a tool call's spoken description; the one-sentence c
 
 
 def join_sentences(parts: list[str]) -> str:
-    """Join spoken descriptions so each ends in exactly one stop: a period is added only when none is there."""
-    parts = [p.strip() for p in parts if p.strip()]
+    """Join spoken descriptions so each ends in exactly one stop: a period is added only when none is there.
+    Silent markers (empty, '.', or punctuation-only) are dropped completely."""
+    parts = [p.strip() for p in parts if not is_silent_say(p)]
     return " ".join(p if p.endswith((".", "!", "?")) else p + "." for p in parts)
 
 
@@ -104,13 +108,20 @@ async def one_sentence(text: AsyncIterable[str]) -> AsyncIterable[str]:
         yield rest if rest else buf.strip()
 
 
+_DSML_OPEN = re.compile(r"<[|｜]DSML[|｜]\s*(?:function_)?calls\b|<[|｜]DSML[|｜]\s*invoke\b")
+_DSML_CLOSE = re.compile(r"</[|｜]DSML[|｜]\s*(?:(?:function_)?calls|invoke)>")
+
+
 async def speakable_stream(text: AsyncIterable[str]) -> AsyncIterable[str]:
-    """TTS text transform: buffer to a sentence/line end so a URL or code span split across chunks is caught whole."""
+    """TTS text transform: buffer to a sentence/line end so a URL, code span, or DSML block split
+    across chunks is caught whole."""
     buf, in_fence = "", False
     async for chunk in text:
         buf += chunk
         in_fence = buf.count("```") % 2 == 1
         if in_fence:
+            continue
+        if len(buf) < 8000 and len(_DSML_OPEN.findall(buf)) > len(_DSML_CLOSE.findall(buf)):
             continue
         cut = max(buf.rfind(c) for c in ".!?\n")
         # a period inside a URL/path/version is not a sentence end; wait for whitespace after it

@@ -10,7 +10,7 @@ const PALETTE = {
   listening:  ['#30D158', '#63E6E2', '#64D2FF'],
   thinking:   ['#BF5AF2', '#7D7AFF', '#64D2FF'],
   talking:    ['#0A84FF', '#64D2FF', '#BF5AF2', '#FF375F'],
-  working:    ['#40C8E0', '#5E5CE6', '#30D158'],
+  working:    ['#38BDF8', '#5E5CE6', '#30D158'],
   nomic:      ['#FF453A', '#FF375F'],
   asleep:     ['#48484A', '#636366'],
   voiceprint: ['#FF375F', '#FF453A', '#BF5AF2'],
@@ -19,7 +19,7 @@ const hex = (h) => [1, 3, 5].map((i) => parseInt(h.slice(i, i + 2), 16));
 const rgba = (c, a) => `rgba(${c[0] | 0},${c[1] | 0},${c[2] | 0},${a})`;
 const clamp = (v, a = 0, b = 1) => Math.max(a, Math.min(b, v));
 const VOICED = ['talking', 'listening', 'voiceprint'];
-const ENERGY = { idle: 0.2, listening: 0.45, thinking: 0.4, talking: 0.55, working: 0.95, nomic: 0.05, asleep: 0.08, voiceprint: 0.55 };
+const ENERGY = { idle: 0.2, listening: 0.45, thinking: 0.4, talking: 0.55, working: 0.68, nomic: 0.05, asleep: 0.08, voiceprint: 0.55 };
 
 // Physicality: every move is a spring (a little overshoot, then it settles), never a jump.
 class Spring {
@@ -81,9 +81,9 @@ function makeStrands() {
         prevZ = z;
       }
       const c = cols[i % cols.length]; const w = width * (0.7 + 0.5 * ((i * 37) % 10) / 10);
-      ctxHolder.ctx.lineWidth = w; ctxHolder.ctx.shadowColor = rgba(c, 0.9); ctxHolder.ctx.shadowBlur = 20;
-      ctxHolder.ctx.strokeStyle = rgba(c, alpha * 0.25); ctxHolder.ctx.stroke(back);
-      ctxHolder.ctx.strokeStyle = rgba(c, alpha * 0.65); ctxHolder.ctx.stroke(front);
+      ctxHolder.ctx.lineWidth = w; ctxHolder.ctx.shadowColor = rgba(c, 0.72); ctxHolder.ctx.shadowBlur = 12;
+      ctxHolder.ctx.strokeStyle = rgba(c, alpha * 0.26); ctxHolder.ctx.stroke(back);
+      ctxHolder.ctx.strokeStyle = rgba(c, alpha * 0.72); ctxHolder.ctx.stroke(front);
     }
     if (smile > 0.05) {
       ctxHolder.ctx.beginPath(); ctxHolder.ctx.arc(cx, cy - smile * r * 0.04, r * 1.02, Math.PI * 0.2, Math.PI * 0.8);
@@ -95,7 +95,7 @@ function makeStrands() {
     draw(dt, t, state, level) {
       if (state === 'thinking' && t > nextBoop) { m.boop.vel = 7; nextBoop = t + 2.6; }
       drive(m, state, level, dt); easeColors(cols, state, dt);
-      fit2d(); ctxHolder.ctx.clearRect(0, 0, 720, 720); ctxHolder.ctx.globalCompositeOperation = 'lighter';
+      fit2d(); ctxHolder.ctx.clearRect(0, 0, 720, 720); ctxHolder.ctx.globalCompositeOperation = 'screen';
       const breathe = state === 'asleep' || state === 'nomic' ? 0.7 + 0.3 * Math.sin(t * 2.2) : 1;
       const amp = 0.025 + m.energy.v * 0.06 + m.voice.v * 0.12;
       const spin = t * (0.25 + m.energy.v * 0.6); const tiltX = 0.35 * Math.sin(t * 0.4) * (1 - m.flat.v);
@@ -118,26 +118,44 @@ function makeStrands() {
 
 // ---------- Halo: a soft glow with a glassy rim; its colors swirl faster with the voice ----------
 function makeHalo() {
-  const R = 120; const m = motion(); let phase = 0;
+  const R = 148; const m = motion(); let phase = 0;
   const cols = [0, 1, 2, 3].map(() => hex('#8E8E93'));
   const sx = new Spring(1, 160, 14); const sy = new Spring(1, 160, 14);
   let nextBoop = 0;
   function blob(cx, cy, r, alpha, n, rim, seed) {
-    const g = ctxHolder.ctx.createRadialGradient(cx, cy, 0, cx, cy, r);
-    g.addColorStop(0, rgba(cols[0], 0.55 * alpha)); g.addColorStop(1, rgba(cols[0], 0));
-    ctxHolder.ctx.fillStyle = g; ctxHolder.ctx.beginPath(); ctxHolder.ctx.arc(cx, cy, r, 0, Math.PI * 2); ctxHolder.ctx.fill();
+    // Subtle dark glass sphere base so the orb silhouette stays crisp instead of washing out.
+    const ctx = ctxHolder.ctx;
+    ctx.globalCompositeOperation = 'source-over';
+    const base = ctx.createRadialGradient(cx - r * 0.16, cy - r * 0.18, r * 0.06, cx, cy, r * 0.68);
+    base.addColorStop(0, `rgba(24, 28, 38, ${0.42 * alpha})`);
+    base.addColorStop(0.78, `rgba(10, 12, 18, ${0.58 * alpha})`);
+    base.addColorStop(1, 'rgba(10, 12, 18, 0)');
+    ctx.fillStyle = base;
+    ctx.beginPath(); ctx.arc(cx, cy, r * 0.68, 0, Math.PI * 2); ctx.fill();
+
+    // Screen-blended luminous lobes preserve saturated color without clipping the core to white.
+    ctx.globalCompositeOperation = 'screen';
+    const g = ctx.createRadialGradient(cx, cy, 0, cx, cy, r * 0.96);
+    g.addColorStop(0, rgba(cols[0], 0.44 * alpha));
+    g.addColorStop(0.65, rgba(cols[0], 0.18 * alpha));
+    g.addColorStop(1, rgba(cols[0], 0));
+    ctx.fillStyle = g; ctx.beginPath(); ctx.arc(cx, cy, r * 0.96, 0, Math.PI * 2); ctx.fill();
     for (let i = 1; i < n; i++) {
-      const a = phase * (0.5 + i * 0.27) + i * 2.1 + seed; const d = r * 0.32;
-      const x = cx + Math.cos(a) * d; const y = cy + Math.sin(a * 1.3) * d;
-      const lg = ctxHolder.ctx.createRadialGradient(x, y, 0, x, y, r * 0.75);
-      lg.addColorStop(0, rgba(cols[i % cols.length], 0.5 * alpha)); lg.addColorStop(1, rgba(cols[i % cols.length], 0));
-      ctxHolder.ctx.fillStyle = lg; ctxHolder.ctx.beginPath(); ctxHolder.ctx.arc(x, y, r * 0.75, 0, Math.PI * 2); ctxHolder.ctx.fill();
+      const a = phase * (0.48 + i * 0.24) + i * 2.1 + seed; const d = r * 0.25;
+      const x = cx + Math.cos(a) * d; const y = cy + Math.sin(a * 1.25) * d;
+      const lg = ctx.createRadialGradient(x, y, 0, x, y, r * 0.64);
+      lg.addColorStop(0, rgba(cols[i % cols.length], 0.38 * alpha));
+      lg.addColorStop(0.65, rgba(cols[i % cols.length], 0.14 * alpha));
+      lg.addColorStop(1, rgba(cols[i % cols.length], 0));
+      ctx.fillStyle = lg; ctx.beginPath(); ctx.arc(x, y, r * 0.64, 0, Math.PI * 2); ctx.fill();
     }
-    if (rim > 0) { // a glassy rim, brighter on the upper left like light catching it
-      const rg = ctxHolder.ctx.createLinearGradient(cx - r, cy - r, cx + r, cy + r);
-      rg.addColorStop(0, rgba([255, 255, 255], 0.55 * rim * alpha)); rg.addColorStop(0.5, rgba(cols[1], 0.18 * rim * alpha));
-      rg.addColorStop(1, rgba(cols[2 % cols.length], 0.35 * rim * alpha));
-      ctxHolder.ctx.beginPath(); ctxHolder.ctx.arc(cx, cy, r * 0.66, 0, Math.PI * 2); ctxHolder.ctx.strokeStyle = rg; ctxHolder.ctx.lineWidth = 2.2; ctxHolder.ctx.stroke();
+    if (rim > 0) { // crisp glassy rim drawn on top so it always reads clearly as a dimensional orb
+      ctx.globalCompositeOperation = 'source-over';
+      const rg = ctx.createLinearGradient(cx - r * 0.66, cy - r * 0.66, cx + r * 0.66, cy + r * 0.66);
+      rg.addColorStop(0, rgba([255, 255, 255], 0.68 * Math.min(1, rim) * alpha));
+      rg.addColorStop(0.45, rgba(cols[1], 0.28 * Math.min(1, rim) * alpha));
+      rg.addColorStop(1, rgba(cols[2 % cols.length], 0.45 * Math.min(1, rim) * alpha));
+      ctx.beginPath(); ctx.arc(cx, cy, r * 0.66, 0, Math.PI * 2); ctx.strokeStyle = rg; ctx.lineWidth = 2.4; ctx.stroke();
     }
   }
   return {
@@ -145,9 +163,9 @@ function makeHalo() {
     draw(dt, t, state, level) {
       if (state === 'thinking' && t > nextBoop) { m.boop.vel = 7; nextBoop = t + 2.6; }
       drive(m, state, level, dt); easeColors(cols, state, dt);
-      phase += dt * (1 + m.energy.v * 0.8 + m.voice.v * 2.2);
+      phase += dt * (1 + m.energy.v * 0.75 + m.voice.v * 2.0);
       sx.to(1 + m.voice.v * 0.14).step(dt); sy.to(1 - m.voice.v * 0.09).step(dt);
-      fit2d(); ctxHolder.ctx.clearRect(0, 0, 720, 720); ctxHolder.ctx.globalCompositeOperation = 'lighter';
+      fit2d(); ctxHolder.ctx.clearRect(0, 0, 720, 720); ctxHolder.ctx.globalCompositeOperation = 'screen';
       const breathe = state === 'asleep' || state === 'nomic' ? 0.65 + 0.35 * Math.sin(t * 2.2) : 1;
       const split = clamp(m.split.v, 0, 1.2);
       ctxHolder.ctx.save(); ctxHolder.ctx.translate(C, C); ctxHolder.ctx.scale(sx.v, sy.v * (1 - m.flat.v * 0.94)); ctxHolder.ctx.translate(-C, -C);
@@ -193,11 +211,46 @@ function feed(u, m, cols, t, state) {
   u.uAlpha.value = state === 'asleep' || state === 'nomic' ? 0.65 + 0.35 * Math.sin(t * 2.2) : 1;
   [u.uC0, u.uC1, u.uC2].forEach((c, i) => c.value.set(cols[i][0] / 255, cols[i][1] / 255, cols[i][2] / 255));
 }
+// A soft translucent dark glass sphere with a delicate colored Fresnel rim so 3D orb
+// designs keep a clear dimensional silhouette instead of blowing out into a white cloud.
+function makeGlassCore(u, radius, bodyAlpha = 0.28, rimStrength = 0.52) {
+  const geo = new THREE.SphereGeometry(radius, 48, 32);
+  const mat = new THREE.ShaderMaterial({
+    uniforms: u,
+    transparent: true,
+    depthWrite: false,
+    vertexShader: `uniform float uSize, uFlat, uSplit;
+      varying vec3 vN; varying vec3 vView;
+      void main() {
+        float sc = uSize * max(0.001, 1.0 - clamp(uSplit, 0.0, 1.0));
+        vec3 p = position * sc;
+        p.y *= 1.0 - uFlat * 0.92;
+        vec4 mv = modelViewMatrix * vec4(p, 1.0);
+        gl_Position = projectionMatrix * mv;
+        vN = normalize(normalMatrix * normal);
+        vView = -mv.xyz;
+      }`,
+    fragmentShader: `uniform float uAlpha, uSplit; uniform vec3 uC0, uC1;
+      varying vec3 vN; varying vec3 vView;
+      void main() {
+        vec3 N = normalize(vN); vec3 V = normalize(vView);
+        float ndv = max(dot(N, V), 0.0);
+        float fres = pow(1.0 - ndv, 2.6);
+        vec3 rimCol = mix(uC0, uC1, 0.5 + 0.5 * N.y);
+        vec3 body = vec3(0.03, 0.04, 0.07) + rimCol * (0.06 + fres * 0.85);
+        float fade = (1.0 - smoothstep(0.05, 0.75, uSplit)) * uAlpha;
+        float alpha = (${bodyAlpha.toFixed(2)} * pow(ndv, 0.7) + fres * ${rimStrength.toFixed(2)}) * fade;
+        gl_FragColor = vec4(body, clamp(alpha, 0.0, 0.85));
+      }`,
+  });
+  return new THREE.Mesh(geo, mat);
+}
+
 // A soft inner light behind the 3D designs.
 function glowSprite() {
   const cv = document.createElement('canvas'); cv.width = cv.height = 128;
   const g = cv.getContext('2d'); const rg = g.createRadialGradient(64, 64, 0, 64, 64, 64);
-  rg.addColorStop(0, 'rgba(255,255,255,0.9)'); rg.addColorStop(0.35, 'rgba(255,255,255,0.25)'); rg.addColorStop(1, 'rgba(255,255,255,0)');
+  rg.addColorStop(0, 'rgba(255,255,255,0.65)'); rg.addColorStop(0.4, 'rgba(255,255,255,0.18)'); rg.addColorStop(1, 'rgba(255,255,255,0)');
   g.fillStyle = rg; g.fillRect(0, 0, 128, 128);
   const sprite = new THREE.Sprite(new THREE.SpriteMaterial({ map: new THREE.CanvasTexture(cv), blending: THREE.AdditiveBlending, depthWrite: false, transparent: true }));
   return sprite;
@@ -238,7 +291,7 @@ function makeFur() {
         vec3 up = normalize(cross(side, n));
         float g1 = noise(n * 2.3 + vec3(uTime * 0.55, uTime * 0.31, 0.0)) - 0.5;
         float g2 = noise(n * 4.1 - vec3(0.0, uTime * 0.8, uTime * 0.4)) - 0.5;
-        float sway = 0.35 + uEnergy * 0.9 + uVoice * 1.6;
+        float sway = 0.28 + uEnergy * 0.55 + uVoice * 1.2;
         float s = aS;
         vec3 p = rootP + n * len * s + (side * g1 + up * g2) * sway * len * s * s;
         // keep every hair inside the camera's view (half-height 1.66 at this distance): ease the radius
@@ -251,12 +304,13 @@ function makeFur() {
         p.y *= 1.0 - uFlat * 0.95;
         gl_Position = projectionMatrix * modelViewMatrix * vec4(p, 1.0);
         vec3 base = mix(uC0, mix(uC1, uC2, step(0.5, aRand.z)), smoothstep(0.2, 0.8, aRand.w));
-        vCol = base * (0.25 + 1.1 * s) * (1.0 + smileBand(n) * uSmile * 2.0);
-        vA = uAlpha * (0.08 + 0.92 * s) * (0.35 + 0.65 * aRand.y) * (1.0 - uFlat * 0.85);
+        vCol = base * (0.28 + 0.80 * s) * (1.0 + smileBand(n) * uSmile * 1.6);
+        vA = uAlpha * (0.04 + 0.36 * s) * (0.30 + 0.70 * aRand.y) * (1.0 - uFlat * 0.85);
         vA *= 1.0 - smoothstep(RMAX * 0.82, RMAX, Lc);   // tips fade out before the limit: a soft round edge
       }`,
     fragmentShader: `varying vec3 vCol; varying float vA; void main() { gl_FragColor = vec4(vCol, vA); }`,
   });
+  const core = makeGlassCore(u, 0.54, 0.42, 0.10); scene.add(core);
   scene.add(new THREE.LineSegments(geo, mat));
   const glow = glowSprite(); scene.add(glow);
   return {
@@ -266,19 +320,20 @@ function makeFur() {
       if (state === 'thinking' && t > nextBoop) { m.boop.vel = 7; nextBoop = t + 2.6; }
       drive(m, state, level, dt); easeColors(cols, state, dt); feed(u, m, cols, t, state);
       const split = clamp(m.split.v, 0, 1);
+      core.visible = split < 0.85;
       glow.material.color.setRGB(cols[0][0] / 255, cols[0][1] / 255, cols[0][2] / 255);
-      glow.scale.setScalar(1.7 * m.size.v * (1 - 0.55 * split) * (1 + m.voice.v * 0.25));
-      glow.scale.y *= 1 - m.flat.v * 0.9; glow.material.opacity = 0.45 * u.uAlpha.value;
+      glow.scale.setScalar(1.35 * m.size.v * (1 - 0.55 * split) * (1 + m.voice.v * 0.2));
+      glow.scale.y *= 1 - m.flat.v * 0.9; glow.material.opacity = 0.14 * u.uAlpha.value;
       renderer.render(scene, camera);
     },
   };
 }
 
-// Nebula: a shell of glowing particles drifting in a slow current.
+// Nebula: a sculpted glass orb wrapped in a shell of crisp colored starlight particles.
 function makeNebula() {
   const scene = new THREE.Scene(); const m = motion(); const u = sharedUniforms(); u.uPixel = { value: 2 };
   const cols = [0, 1, 2, 3].map(() => hex('#8E8E93')); let nextBoop = 0;
-  const N = 14000; const pos = new Float32Array(N * 3); const rnd = new Float32Array(N * 4);
+  const N = 6500; const pos = new Float32Array(N * 3); const rnd = new Float32Array(N * 4);
   for (let i = 0; i < N; i++) {
     const z = Math.random() * 2 - 1; const th = Math.random() * Math.PI * 2; const r = Math.sqrt(1 - z * z);
     pos.set([r * Math.cos(th), z, r * Math.sin(th)], i * 3); rnd.set([Math.random(), Math.random(), Math.random(), Math.random()], i * 4);
@@ -296,23 +351,25 @@ function makeNebula() {
         vec3 n = normalize(position);
         float k = floor(aRand.x * 3.0); float sp = clamp(uSplit, 0.0, 1.0);
         vec3 center = vec3((k - 1.0) * 1.15, sin(uTime * 4.2 - k * 0.95) * 0.22, 0.0) * uSplit;
-        float r = mix(1.0, 0.36, sp) * uSize * (0.8 + 0.35 * aRand.y * aRand.y);
-        vec3 drift = vec3(noise(n * 1.7 + uTime * 0.25), noise(n * 1.7 + 13.1 + uTime * 0.21), noise(n * 1.7 + 7.7 - uTime * 0.23)) - 0.5;
-        float pulse = 1.0 + uVoice * 0.45 * noise(n * 3.0 + uTime * 2.2) + 0.03 * sin(uTime * 1.3);
-        vec3 p = center + n * r * pulse + drift * (0.18 + uEnergy * 0.4) * mix(1.0, 0.4, sp);
+        float r = mix(0.95, 0.35, sp) * uSize * (0.88 + 0.18 * aRand.y);
+        vec3 drift = vec3(noise(n * 1.8 + uTime * 0.28), noise(n * 1.8 + 13.1 + uTime * 0.24), noise(n * 1.8 + 7.7 - uTime * 0.26)) - 0.5;
+        float pulse = 1.0 + uVoice * 0.32 * noise(n * 3.0 + uTime * 2.2) + 0.025 * sin(uTime * 1.4);
+        // Keep particles hugging the spherical shell so working reads as an active orb, never a loose blob.
+        vec3 p = center + n * r * pulse + drift * (0.06 + uEnergy * 0.12) * mix(1.0, 0.4, sp);
         p.y *= 1.0 - uFlat * 0.96;
         vec4 mv = modelViewMatrix * vec4(p, 1.0);
         gl_Position = projectionMatrix * mv;
-        gl_PointSize = (2.2 + 3.8 * aRand.z) * uPixel * (1.0 + uVoice * 0.6) * 3.0 / -mv.z;
+        gl_PointSize = (1.6 + 2.8 * aRand.z) * uPixel * (1.0 + uVoice * 0.35) * 2.8 / -mv.z;
         vec3 nv = normalize(mat3(modelMatrix) * n);
-        vec3 base = mix(mix(uC0, uC1, smoothstep(-1.0, 1.0, nv.x)), uC2, smoothstep(0.3, 1.0, nv.y));
+        vec3 base = mix(mix(uC0, uC1, smoothstep(-1.0, 1.0, nv.x)), uC2, smoothstep(0.25, 1.0, nv.y));
         float smile = smileBand(nv) * uSmile;
-        vCol = base * (1.3 + smile * 2.4) + vec3(smile * 0.5);
-        vA = uAlpha * (0.55 + 0.45 * aRand.w) * (0.55 + 0.45 * smoothstep(-0.5, 0.8, nv.z)) * (1.0 - uFlat * 0.7);
+        vCol = base * (1.02 + smile * 1.4) + vec3(smile * 0.28);
+        vA = uAlpha * (0.28 + 0.40 * aRand.w) * (0.28 + 0.72 * smoothstep(-0.25, 0.85, nv.z)) * (1.0 - uFlat * 0.7);
       }`,
     fragmentShader: `varying vec3 vCol; varying float vA;
-      void main() { float d = length(gl_PointCoord - 0.5); float a = smoothstep(0.5, 0.0, d); gl_FragColor = vec4(vCol, a * vA); }`,
+      void main() { float d = length(gl_PointCoord - 0.5); float a = pow(smoothstep(0.5, 0.0, d), 1.45); gl_FragColor = vec4(vCol, a * vA); }`,
   });
+  const core = makeGlassCore(u, 0.84, 0.30, 0.48); scene.add(core);
   const points = new THREE.Points(geo, mat); scene.add(points);
   const glow = glowSprite(); scene.add(glow);
   return {
@@ -321,11 +378,13 @@ function makeNebula() {
     draw(dt, t, state, level) {
       if (state === 'thinking' && t > nextBoop) { m.boop.vel = 7; nextBoop = t + 2.6; }
       drive(m, state, level, dt); easeColors(cols, state, dt); feed(u, m, cols, t, state);
-      points.rotation.y = t * 0.12 * (1 + m.energy.v);
+      points.rotation.y = t * (0.14 + m.energy.v * 0.48);
+      points.rotation.x = Math.sin(t * 0.35) * 0.14;
       const split = clamp(m.split.v, 0, 1);
-      glow.material.color.setRGB(cols[1][0] / 255, cols[1][1] / 255, cols[1][2] / 255);
-      glow.scale.setScalar(2.2 * m.size.v * (1 - 0.6 * split)); glow.scale.y *= 1 - m.flat.v * 0.9;
-      glow.material.opacity = 0.35 * u.uAlpha.value;
+      core.visible = split < 0.85;
+      glow.material.color.setRGB(cols[0][0] / 255, cols[0][1] / 255, cols[0][2] / 255);
+      glow.scale.setScalar(1.55 * m.size.v * (1 - 0.6 * split)); glow.scale.y *= 1 - m.flat.v * 0.9;
+      glow.material.opacity = 0.15 * u.uAlpha.value;
       renderer.render(scene, camera);
     },
   };

@@ -6,6 +6,7 @@ pub mod cleanup;
 pub mod commands;
 pub mod onboarding;
 pub mod state;
+pub mod ui_control;
 pub mod voicebot;
 
 pub use state::{AppState, Settings};

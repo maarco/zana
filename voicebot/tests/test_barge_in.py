@@ -211,6 +211,7 @@ class TurnWithoutAudioTest(unittest.TestCase):
                 self.wake_word, self.asleep, self.wake_timeout, self.last_heard = "", False, 120, 0.0
                 self.fillers_on, self.terminal, self.mcp_tools, self.name = False, False, [], "Voicebot"
                 self.threshold, self.short_threshold, self.last_voice = 0.4, 0.28, last_voice
+                self.ui_confirm = agent_module.ui_control.ConfirmationGate()
         bot = Bot()
         message = llm.ChatMessage(role="user", content=["Call her. Tell her to come back."])
         try:
