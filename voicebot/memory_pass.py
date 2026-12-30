@@ -11,6 +11,7 @@ folder, so a pass and a recall always agree on where the memories live.
 import asyncio
 import hashlib
 import os
+import re
 import time
 
 from retention import append_bounded, file_lock
@@ -26,6 +27,9 @@ MAX_REMOVED_FACTS = 6  # one bad reply must not be able to wipe the memories
 MAX_MEMORY_CHARS = 16000  # the oldest facts are dropped past this; recall.py reads the newest 4000
 MAX_LOG_BYTES = 1024 * 1024
 TIMEOUT = 60.0  # seconds; nobody is waiting on this
+
+# Speech the voice print did not match (a guest, a TV) must not become a lasting fact about the user.
+OTHER_VOICE = re.compile(r"\[[^\]]*\] Other: ")
 
 ROLE = f"""You are the memory pass of a voice assistant. You read a conversation transcript and keep only \
 durable, re-usable knowledge about the user: their preferences, hard constraints, corrections they gave, \
@@ -61,7 +65,7 @@ def _digest(line: bytes) -> str:
 def read_cursor(home: str) -> str:
     """Digest of the last transcript line the pass read, or "" when it has read none."""
     try:
-        with open(os.path.join(home, CURSOR_FILE), encoding="utf-8") as f:
+        with open(os.path.join(home, CURSOR_FILE), encoding="utf-8", errors="replace") as f:
             return f.read().strip()
     except OSError:
         return ""
@@ -81,6 +85,7 @@ def pending(home: str, max_lines: int = MAX_LINES_PER_RUN,
 
     The cursor names a line, not a byte offset, because retention pruning and Clear Transcript move every
     offset. When that line is gone, everything older went with it, so all that is left is unread.
+    Lines from other voices count as read but are left out of the text.
     """
     path = os.path.join(home, "transcript.md")
     cursor = read_cursor(home)
@@ -100,7 +105,8 @@ def pending(home: str, max_lines: int = MAX_LINES_PER_RUN,
         chars += len(line)
     if not taken:
         return "", 0, cursor, 0
-    return "".join(taken), len(taken), _digest(lines[start + len(taken) - 1]), len(lines) - start
+    text = "".join(line for line in taken if not OTHER_VOICE.match(line))
+    return text, len(taken), _digest(lines[start + len(taken) - 1]), len(lines) - start
 
 
 def build_prompt(memories: str, chunk: str, settings: dict) -> tuple[str, str]:
@@ -242,7 +248,7 @@ async def run(ask, home: str, settings: dict | None = None, min_new_lines: int =
 
     system, user = build_prompt(read_memories_text(home), chunk, settings or {})
     try:
-        reply = await asyncio.wait_for(ask(system, user), timeout)
+        reply = await asyncio.wait_for(ask(system, user), timeout) if chunk else ""
     except Exception as exc:  # noqa: BLE001 - the pass is a bonus; the cursor stays put and it retries later
         log(home, f"failed after {count} new lines: {str(exc)[:200]}")
         return {"ran": False, "reason": "model-failed", "lines": count, "kept": 0, "removed": 0}
