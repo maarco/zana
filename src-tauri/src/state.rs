@@ -1,9 +1,76 @@
 //! Application state shared by the live Voicebot and Preferences commands.
 
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use tokio::sync::RwLock;
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+fn default_allow_fallbacks() -> bool {
+    true
+}
+
+/// Per-model OpenRouter provider routing preferences (`extra_body.provider`).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct OpenRouterProviderPin {
+    /// Ordered OpenRouter provider slugs to try first (e.g. `["together"]`).
+    /// Empty means Auto (no pinned provider).
+    pub order: Vec<String>,
+    /// Whether OpenRouter may fall back to other healthy providers when `order` fails.
+    #[serde(default = "default_allow_fallbacks", alias = "allowFallbacks")]
+    pub allow_fallbacks: bool,
+    /// Optional routing sort: "", "price", "throughput", or "latency".
+    pub sort: String,
+}
+
+impl Default for OpenRouterProviderPin {
+    fn default() -> Self {
+        Self {
+            order: Vec::new(),
+            allow_fallbacks: true,
+            sort: String::new(),
+        }
+    }
+}
+
+impl OpenRouterProviderPin {
+    /// Normalize provider slugs (trimmed, lowercase, spaces -> hyphens, deduplicated) and sort.
+    pub fn normalized(&self) -> Self {
+        let mut order = Vec::new();
+        for raw in &self.order {
+            let slug = crate::voicebot::normalize_provider_slug(raw);
+            if !slug.is_empty() && !order.contains(&slug) {
+                order.push(slug);
+            }
+        }
+        let sort = match self.sort.trim().to_ascii_lowercase().as_str() {
+            "price" => "price".to_string(),
+            "throughput" => "throughput".to_string(),
+            "latency" => "latency".to_string(),
+            _ => String::new(),
+        };
+        Self {
+            order,
+            allow_fallbacks: self.allow_fallbacks,
+            sort,
+        }
+    }
+}
+
+/// Normalize a model -> provider-pin map (trim & lowercase keys, drop empty keys, normalize values).
+pub fn normalize_provider_pins(
+    pins: &BTreeMap<String, OpenRouterProviderPin>,
+) -> BTreeMap<String, OpenRouterProviderPin> {
+    let mut normalized = BTreeMap::new();
+    for (model, pin) in pins {
+        let key = model.trim().to_ascii_lowercase();
+        if !key.is_empty() {
+            normalized.insert(key, pin.normalized());
+        }
+    }
+    normalized
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(default)]
 pub struct CloudRewriteSettings {
     /// API key for the chat-completions compatible Voicebot provider.
@@ -18,6 +85,9 @@ pub struct CloudRewriteSettings {
     pub reasoning: String,
     /// Model that reads screenshots; empty means the chat model.
     pub vision_model: String,
+    /// Per-model OpenRouter provider pinning configuration (`llm.extra_body.provider`).
+    #[serde(default)]
+    pub provider_pins: BTreeMap<String, OpenRouterProviderPin>,
 }
 
 impl Default for CloudRewriteSettings {
@@ -29,6 +99,7 @@ impl Default for CloudRewriteSettings {
             timeout_ms: 15_000,
             reasoning: "low".to_string(),
             vision_model: String::new(),
+            provider_pins: BTreeMap::new(),
         }
     }
 }
@@ -40,6 +111,10 @@ pub const MAX_VOICEBOT_TRANSCRIPT_RETENTION_DAYS: u32 = 3650;
 
 fn default_voicebot_transcript_retention_days() -> u32 {
     DEFAULT_VOICEBOT_TRANSCRIPT_RETENTION_DAYS
+}
+
+fn default_voicebot_auto_screenshot() -> bool {
+    false
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -70,6 +145,10 @@ pub struct Settings {
     /// Days of Voicebot transcript retained locally; older dated lines are pruned at conversation start
     #[serde(default = "default_voicebot_transcript_retention_days")]
     pub voicebot_transcript_retention_days: u32,
+    /// Automatically attach a fresh main-display screenshot on each user turn (off by default; pauses on
+    /// password fields or when the focused field cannot be read).
+    #[serde(default = "default_voicebot_auto_screenshot")]
+    pub voicebot_auto_screenshot: bool,
 }
 
 impl Settings {
@@ -102,6 +181,8 @@ impl Settings {
                 self.voicebot_transcript_retention_days
                     .min(MAX_VOICEBOT_TRANSCRIPT_RETENTION_DAYS)
             };
+        self.cloud_rewrite.provider_pins =
+            normalize_provider_pins(&self.cloud_rewrite.provider_pins);
     }
 
     /// Save settings to the local application settings file.
@@ -141,6 +222,7 @@ impl Default for Settings {
             voicebot_orb_design: "original".to_string(),
             voicebot_mood_minutes: 3,
             voicebot_transcript_retention_days: DEFAULT_VOICEBOT_TRANSCRIPT_RETENTION_DAYS,
+            voicebot_auto_screenshot: false,
         }
     }
 }
@@ -191,5 +273,12 @@ mod tests {
             settings.voicebot_transcript_retention_days,
             MAX_VOICEBOT_TRANSCRIPT_RETENTION_DAYS
         );
+    }
+
+    #[test]
+    fn voicebot_auto_screenshot_is_off_by_default_even_when_the_key_is_missing() {
+        assert!(!Settings::default().voicebot_auto_screenshot);
+        let upgraded: Settings = serde_json::from_str("{}").unwrap();
+        assert!(!upgraded.voicebot_auto_screenshot);
     }
 }

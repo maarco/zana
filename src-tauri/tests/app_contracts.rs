@@ -757,12 +757,13 @@ fn voicebot_preferences_commands_and_bundle_stay_wired() {
     // Every file the supervisor needs ships in the bundle.
     assert_eq!(
         Zana_app::voicebot::CODE_FILES.len(),
-        18,
+        20,
         "the Voicebot bundle file list must include all runtime files"
     );
     for file in [
         "agent.py",
         "prompt_guidance.py",
+        "recall.py",
         "tool_guidance.md",
         "voice_server.py",
         "generation_health.py",
@@ -774,6 +775,7 @@ fn voicebot_preferences_commands_and_bundle_stay_wired() {
         "retention.py",
         "fillers.py",
         "orb_state.py",
+        "ui_control.py",
         "voiceprint.py",
         "updater.py",
         "system_prompt.default.md",
@@ -870,4 +872,100 @@ fn release_bundle_keeps_license_notices_with_vendored_code() {
             "third-party notices must record {marker}"
         );
     }
+}
+
+#[test]
+fn voicebot_ui_control_stays_bundled_and_wired_across_layers() {
+    let config = read_repo_file("src-tauri/tauri.conf.json");
+    assert!(
+        config.contains("\"../voicebot/ui_control.py\": \"voicebot/ui_control.py\""),
+        "Tauri bundle must include voicebot/ui_control.py"
+    );
+    assert!(
+        config.contains("\"voicebot-overlay\""),
+        "tauri.conf.json must declare a capability for voicebot-overlay"
+    );
+
+    let main = read_repo_file("src-tauri/src/main.rs");
+    for cmd in [
+        "commands::voicebot_ui_screenshot",
+        "commands::voicebot_ui_elements",
+        "commands::voicebot_ui_act",
+        "commands::voicebot_ui_mouse",
+        "voicebot_ui_draw",
+        "voicebot_overlay_snapshot",
+    ] {
+        assert!(main.contains(cmd), "main.rs must register {cmd}");
+    }
+
+    let html = read_repo_file("src-ui/voicebot.html");
+    for rpc in [
+        "'zana.ui_screenshot'",
+        "'zana.ui_elements'",
+        "'zana.ui_act'",
+        "'zana.ui_mouse'",
+        "'zana.ui_draw'",
+    ] {
+        assert!(html.contains(rpc), "voicebot.html must register RPC {rpc}");
+    }
+
+    let overlay = read_repo_file("src-ui/overlay.html");
+    assert!(
+        overlay.contains("voicebot-overlay-update"),
+        "overlay.html must listen for voicebot-overlay-update events"
+    );
+    assert!(
+        !overlay.contains("innerHTML"),
+        "overlay.html must render model-supplied text via DOM textContent, never innerHTML"
+    );
+
+    let agent = read_repo_file("voicebot/agent.py");
+    for tool in [
+        "async def inspect_ui(",
+        "async def ui_action(",
+        "async def locate_on_screen(",
+        "async def mouse_action(",
+        "async def draw_on_screen(",
+    ] {
+        assert!(agent.contains(tool), "agent.py must define {tool}");
+    }
+}
+
+#[test]
+fn openrouter_provider_pinning_is_wired_end_to_end() {
+    let html = read_repo_file("src-ui/preferences.html");
+    let settings = read_repo_file("src-tauri/src/commands/settings.rs");
+    let voicebot = read_repo_file("src-tauri/src/voicebot.rs");
+    let main = read_repo_file("src-tauri/src/main.rs");
+    let agent = read_repo_file("voicebot/agent.py");
+
+    for marker in [
+        "openrouter-provider-group",
+        "openrouter-provider",
+        "openrouter-allow-fallbacks",
+        "openrouter-provider-sort",
+        "test-provider-button",
+        "test-provider-status",
+        "list_openrouter_providers",
+        "test_openrouter_provider",
+    ] {
+        assert!(
+            html.contains(marker),
+            "preferences.html must expose OpenRouter provider control {marker}"
+        );
+    }
+
+    for cmd in [
+        "commands::list_openrouter_providers",
+        "commands::test_openrouter_provider",
+    ] {
+        assert!(main.contains(cmd), "main.rs must register {cmd}");
+    }
+
+    assert!(settings.contains("pub async fn list_openrouter_providers"));
+    assert!(settings.contains("pub async fn test_openrouter_provider"));
+    assert!(voicebot.contains("llm_extra_body_for_model"));
+    assert!(voicebot.contains("DEEPSEEK_V4_1_FLASH_MODEL"));
+    assert!(agent.contains("resolve_llm_extra_body"));
+    assert!(agent.contains("DEFAULT_OPENROUTER_PROVIDER_PINS"));
 }

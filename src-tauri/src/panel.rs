@@ -23,3 +23,24 @@ tauri_panel! {
         }
     })
 }
+
+/// Transparent click-through fullscreen overlay panel for screen annotations.
+/// - can_become_key_window: false ensures drawings never steal keyboard focus
+/// - is_floating_panel: true allows drawings to appear above fullscreen apps
+#[cfg(target_os = "macos")]
+mod overlay_panel {
+    use tauri::Manager;
+    use tauri_nspanel::tauri_panel;
+
+    tauri_panel! {
+        panel!(OverlayPanel {
+            config: {
+                can_become_key_window: false,
+                is_floating_panel: true
+            }
+        })
+    }
+}
+
+#[cfg(target_os = "macos")]
+pub use overlay_panel::OverlayPanel;

@@ -79,6 +79,25 @@ class SpeakableTest(unittest.TestCase):
         self.assertEqual(join_sentences(["Checking your calendar!", "Reading the log", "Done.", "Ready? ", " "]),
                          "Checking your calendar! Reading the log. Done. Ready?")
         self.assertEqual(join_sentences(["Let me think..."]), "Let me think...")
+        self.assertEqual(join_sentences([".", " ... ", ""]), "")
+        self.assertEqual(join_sentences([".", "Checking logs"]), "Checking logs.")
+
+    def test_dsml_markup_is_stripped_before_tts(self):
+        leaked = (
+            'Done. <|DSML|function_calls><|DSML|invoke name="run_terminal">'
+            '<|DSML|parameter name="command" string="true">ls</|DSML|parameter>'
+            '</|DSML|invoke></|DSML|function_calls>'
+        )
+        self.assertEqual(speakable(leaked), "Done.")
+        streamed = asyncio.run(collect(speakable_stream, [
+            'Sure. <|DSML|function_calls>\n<|DSML|invoke name="inspect_ui">\n',
+            '<|DSML|parameter name="app" string="true">Finder</|DSML|parameter>\n',
+            '</|DSML|invoke></|DSML|function_calls> Ready.',
+        ]))
+        self.assertNotIn("DSML", streamed)
+        self.assertNotIn("inspect", streamed)
+        self.assertIn("Sure.", streamed)
+        self.assertIn("Ready.", streamed)
 
     def test_one_sentence_per_reply(self):
         out = asyncio.run(collect(one_sentence, ["Checking your pull ", "requests now. Then I will ", "read the logs."]))

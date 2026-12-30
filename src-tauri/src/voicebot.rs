@@ -56,7 +56,7 @@ fn require_apple_silicon(arch: &str) -> Result<(), &'static str> {
 /// Files the bundle ships (tauri.conf.json bundle.resources maps the same list).
 /// tool_guidance.md is app-owned; Python reads it from this code directory and
 /// never copies it into the user's editable system_prompt.md.
-pub const CODE_FILES: [&str; 18] = [
+pub const CODE_FILES: [&str; 20] = [
     "agent.py",
     "voice_server.py",
     "generation_health.py",
@@ -65,9 +65,11 @@ pub const CODE_FILES: [&str; 18] = [
     "speech.py",
     "listening.py",
     "jobs.py",
+    "recall.py",
     "retention.py",
     "fillers.py",
     "orb_state.py",
+    "ui_control.py",
     "voiceprint.py",
     "updater.py",
     "prompt_guidance.py",
@@ -182,8 +184,14 @@ pub fn ensure_prompt(code: &Path) -> std::io::Result<PathBuf> {
 /// Settings the agent reads at the start of every conversation: its switches and the chat
 /// model from Preferences > Model. The file holds the API key, so only the user can read it.
 pub fn write_agent_config(settings: &crate::state::Settings) -> std::io::Result<()> {
-    let home = home_dir();
-    std::fs::create_dir_all(&home)?;
+    write_agent_config_at(&home_dir(), settings)
+}
+
+pub fn write_agent_config_at(
+    home: &Path,
+    settings: &crate::state::Settings,
+) -> std::io::Result<()> {
+    std::fs::create_dir_all(home)?;
     let path = home.join("config.json");
     // Merge: keys the agent owns (such as its name) stay.
     let mut config: serde_json::Map<String, serde_json::Value> = std::fs::read_to_string(&path)
@@ -196,21 +204,38 @@ pub fn write_agent_config(settings: &crate::state::Settings) -> std::io::Result<
         settings.voicebot_wake_word.trim().into(),
     );
     let model = &settings.cloud_rewrite;
-    config.insert(
-        "llm".into(),
-        serde_json::json!({
-            "base_url": llm_base_url(&model.api_url),
-            "model": model.model.trim(),
-            "api_key": model.api_key.trim(),
-            "extra_body": llm_extra_body(&model.api_url, &model.reasoning),
-            "vision_model": model.vision_model.trim(),
-        }),
+    let normalized_pins = crate::state::normalize_provider_pins(&model.provider_pins);
+    let extra_body = llm_extra_body_for_model(
+        &model.api_url,
+        &model.reasoning,
+        &model.model,
+        &normalized_pins,
+        true,
     );
+    let mut llm = serde_json::Map::new();
+    llm.insert("base_url".into(), llm_base_url(&model.api_url).into());
+    llm.insert("model".into(), model.model.trim().into());
+    llm.insert("api_key".into(), model.api_key.trim().into());
+    llm.insert("extra_body".into(), extra_body);
+    llm.insert("vision_model".into(), model.vision_model.trim().into());
+    if is_openrouter_url(&model.api_url) && !normalized_pins.is_empty() {
+        let mut pins_json = serde_json::Map::new();
+        for (pin_model, pin) in &normalized_pins {
+            let value = provider_pin_to_json(pin).unwrap_or_else(|| serde_json::json!({}));
+            pins_json.insert(pin_model.clone(), value);
+        }
+        llm.insert("provider_pins".into(), serde_json::Value::Object(pins_json));
+    }
+    config.insert("llm".into(), serde_json::Value::Object(llm));
     config.insert("voice".into(), settings.voicebot_voice.trim().into());
     config.insert("mood_minutes".into(), settings.voicebot_mood_minutes.into());
     config.insert(
         "transcript_retention_days".into(),
         settings.voicebot_transcript_retention_days.into(),
+    );
+    config.insert(
+        "auto_screenshot".into(),
+        settings.voicebot_auto_screenshot.into(),
     );
     config.insert(
         "fillers".into(),
@@ -245,11 +270,119 @@ pub fn write_private(path: &Path, text: &str) -> std::io::Result<()> {
     std::fs::rename(&tmp, path)
 }
 
+pub const DEEPSEEK_V4_1_FLASH_MODEL: &str = "deepseek/deepseek-v4.1-flash-1214";
+
+/// True only when the URL is HTTPS targeting openrouter.ai (or a subdomain) with no userinfo.
+pub fn is_openrouter_url(api_url: &str) -> bool {
+    let trimmed = api_url.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    match reqwest::Url::parse(trimmed) {
+        Ok(url) => {
+            url.scheme().eq_ignore_ascii_case("https")
+                && url.username().is_empty()
+                && url.password().is_none()
+                && url.host_str().is_some_and(|host| {
+                    let host = host.to_ascii_lowercase();
+                    host == "openrouter.ai" || host.ends_with(".openrouter.ai")
+                })
+        }
+        Err(_) => false,
+    }
+}
+
+/// Normalize an OpenRouter provider slug or endpoint tag (trim, lowercase, spaces to hyphens).
+pub fn normalize_provider_slug(raw: &str) -> String {
+    raw.split('/')
+        .map(|segment| {
+            segment
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join("-")
+                .to_ascii_lowercase()
+        })
+        .filter(|segment| !segment.is_empty())
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
+/// Default single-provider OpenRouter pin for models that bounce across unstable hosts.
+pub fn default_openrouter_provider_pin(model: &str) -> Option<crate::state::OpenRouterProviderPin> {
+    let base = model
+        .trim()
+        .to_ascii_lowercase()
+        .split(':')
+        .next()
+        .unwrap_or("")
+        .to_string();
+    if base == DEEPSEEK_V4_1_FLASH_MODEL || base.starts_with("deepseek/deepseek-v4.1-flash") {
+        Some(crate::state::OpenRouterProviderPin {
+            order: vec!["together".to_string()],
+            allow_fallbacks: true,
+            sort: "throughput".to_string(),
+        })
+    } else {
+        None
+    }
+}
+
+/// Serialize a normalized OpenRouter provider pin into OpenRouter's `provider` object.
+/// Returns `None` when the pin represents Auto (no `order`, no `sort`, `allow_fallbacks: true`).
+pub fn provider_pin_to_json(
+    pin: &crate::state::OpenRouterProviderPin,
+) -> Option<serde_json::Value> {
+    let pin = pin.normalized();
+    let mut map = serde_json::Map::new();
+    if !pin.order.is_empty() {
+        map.insert(
+            "order".into(),
+            serde_json::Value::Array(
+                pin.order
+                    .iter()
+                    .map(|slug| serde_json::Value::String(slug.clone()))
+                    .collect(),
+            ),
+        );
+    }
+    if !pin.sort.is_empty() {
+        map.insert("sort".into(), serde_json::Value::String(pin.sort.clone()));
+    }
+    if !map.is_empty() || !pin.allow_fallbacks {
+        map.insert(
+            "allow_fallbacks".into(),
+            serde_json::Value::Bool(pin.allow_fallbacks),
+        );
+    }
+    if map.is_empty() {
+        None
+    } else {
+        Some(serde_json::Value::Object(map))
+    }
+}
+
+fn find_provider_pin<'a>(
+    model: &str,
+    pins: &'a std::collections::BTreeMap<String, crate::state::OpenRouterProviderPin>,
+) -> Option<&'a crate::state::OpenRouterProviderPin> {
+    let trimmed = model.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if let Some(pin) = pins.get(trimmed) {
+        return Some(pin);
+    }
+    let lowered = trimmed.to_ascii_lowercase();
+    pins.iter()
+        .find(|(key, _)| key.trim().to_ascii_lowercase() == lowered)
+        .map(|(_, pin)| pin)
+}
+
 /// Extra request fields for the model's reasoning setting. OpenRouter takes a `reasoning`
 /// object (an effort, or enabled: false for Off); other OpenAI-compatible servers take
 /// `reasoning_effort` and have no Off. "default" sends nothing and leaves it to the model.
 pub fn llm_extra_body(api_url: &str, reasoning: &str) -> serde_json::Value {
-    let openrouter = api_url.contains("openrouter.ai");
+    let openrouter = is_openrouter_url(api_url);
     match (reasoning.trim(), openrouter) {
         ("off", true) => serde_json::json!({ "reasoning": { "enabled": false } }),
         (effort @ ("low" | "medium" | "high"), true) => {
@@ -260,6 +393,38 @@ pub fn llm_extra_body(api_url: &str, reasoning: &str) -> serde_json::Value {
         }
         _ => serde_json::json!({}),
     }
+}
+
+/// Merge reasoning extra_body with the effective OpenRouter `provider` routing block for `model`.
+/// When `include_explicit_auto` is true (writing `config.json`), an explicit Auto override for a
+/// model that has a built-in default emits `"provider": {}` so Python knows not to re-apply the
+/// default. When sending a live HTTP request to OpenRouter, pass `include_explicit_auto = false`.
+pub fn llm_extra_body_for_model(
+    api_url: &str,
+    reasoning: &str,
+    model: &str,
+    pins: &std::collections::BTreeMap<String, crate::state::OpenRouterProviderPin>,
+    include_explicit_auto: bool,
+) -> serde_json::Value {
+    let mut body = llm_extra_body(api_url, reasoning);
+    if !is_openrouter_url(api_url) {
+        return body;
+    }
+    let Some(map) = body.as_object_mut() else {
+        return body;
+    };
+    if let Some(explicit) = find_provider_pin(model, pins) {
+        if let Some(provider_json) = provider_pin_to_json(explicit) {
+            map.insert("provider".into(), provider_json);
+        } else if include_explicit_auto && default_openrouter_provider_pin(model).is_some() {
+            map.insert("provider".into(), serde_json::json!({}));
+        }
+    } else if let Some(default_pin) = default_openrouter_provider_pin(model) {
+        if let Some(provider_json) = provider_pin_to_json(&default_pin) {
+            map.insert("provider".into(), provider_json);
+        }
+    }
+    body
 }
 
 /// Voices the speech server can use: the stock VibeVoice voices plus any `.pt` voice in
@@ -1820,6 +1985,127 @@ mod tests {
             llm_extra_body("http://localhost:1234/v1", "off"),
             serde_json::json!({})
         );
+    }
+
+    #[test]
+    fn openrouter_provider_pin_merges_with_reasoning_and_defaults_deepseek() {
+        let or = "https://openrouter.ai/api/v1/chat/completions";
+        let empty = std::collections::BTreeMap::new();
+
+        // DeepSeek V4.1 Flash gets a single-provider default while preserving reasoning.
+        assert_eq!(
+            llm_extra_body_for_model(or, "off", DEEPSEEK_V4_1_FLASH_MODEL, &empty, true),
+            serde_json::json!({
+                "reasoning": { "enabled": false },
+                "provider": {
+                    "order": ["together"],
+                    "allow_fallbacks": true,
+                    "sort": "throughput"
+                }
+            })
+        );
+
+        // Explicit per-model pin overrides default and normalizes slugs while preserving reasoning.
+        let mut pins = std::collections::BTreeMap::new();
+        pins.insert(
+            DEEPSEEK_V4_1_FLASH_MODEL.to_string(),
+            crate::state::OpenRouterProviderPin {
+                order: vec!["Fireworks".into(), "fireworks".into()],
+                allow_fallbacks: false,
+                sort: "Latency".into(),
+            },
+        );
+        assert_eq!(
+            llm_extra_body_for_model(or, "low", DEEPSEEK_V4_1_FLASH_MODEL, &pins, false),
+            serde_json::json!({
+                "reasoning": { "effort": "low", "exclude": true },
+                "provider": {
+                    "order": ["fireworks"],
+                    "allow_fallbacks": false,
+                    "sort": "latency"
+                }
+            })
+        );
+
+        // Explicit Auto override for DeepSeek emits {} for config.json and omits provider for HTTP requests.
+        let mut auto_pins = std::collections::BTreeMap::new();
+        auto_pins.insert(
+            DEEPSEEK_V4_1_FLASH_MODEL.to_string(),
+            crate::state::OpenRouterProviderPin::default(),
+        );
+        assert_eq!(
+            llm_extra_body_for_model(or, "off", DEEPSEEK_V4_1_FLASH_MODEL, &auto_pins, true),
+            serde_json::json!({
+                "reasoning": { "enabled": false },
+                "provider": {}
+            })
+        );
+        assert_eq!(
+            llm_extra_body_for_model(or, "off", DEEPSEEK_V4_1_FLASH_MODEL, &auto_pins, false),
+            serde_json::json!({
+                "reasoning": { "enabled": false }
+            })
+        );
+
+        // Non-OpenRouter URLs (including spoofed paths) never receive OpenRouter provider blocks.
+        assert_eq!(
+            llm_extra_body_for_model(
+                "https://evil.example/openrouter.ai/v1/chat/completions",
+                "high",
+                DEEPSEEK_V4_1_FLASH_MODEL,
+                &pins,
+                true
+            ),
+            serde_json::json!({ "reasoning_effort": "high" })
+        );
+    }
+
+    #[test]
+    fn write_agent_config_persists_merged_provider_and_reasoning() {
+        let unique = format!(
+            "zana-config-provider-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        );
+        let dir = std::env::temp_dir().join(unique);
+        let mut settings = crate::state::Settings::default();
+        settings.cloud_rewrite.api_url =
+            "https://openrouter.ai/api/v1/chat/completions".to_string();
+        settings.cloud_rewrite.model = DEEPSEEK_V4_1_FLASH_MODEL.to_string();
+        settings.cloud_rewrite.api_key = "sk-test".to_string();
+        settings.cloud_rewrite.reasoning = "off".to_string();
+        settings.cloud_rewrite.provider_pins.insert(
+            DEEPSEEK_V4_1_FLASH_MODEL.to_string(),
+            crate::state::OpenRouterProviderPin {
+                order: vec!["DeepSeek".into()],
+                allow_fallbacks: false,
+                sort: "latency".into(),
+            },
+        );
+
+        write_agent_config_at(&dir, &settings).unwrap();
+        let written: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(dir.join("config.json")).unwrap())
+                .unwrap();
+        assert_eq!(
+            written["llm"]["extra_body"],
+            serde_json::json!({
+                "reasoning": { "enabled": false },
+                "provider": {
+                    "order": ["deepseek"],
+                    "allow_fallbacks": false,
+                    "sort": "latency"
+                }
+            })
+        );
+        assert_eq!(
+            written["llm"]["provider_pins"][DEEPSEEK_V4_1_FLASH_MODEL]["order"],
+            serde_json::json!(["deepseek"])
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

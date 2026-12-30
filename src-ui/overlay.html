@@ -1,0 +1,737 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Zana Screen Overlay</title>
+<style>
+  *, *::before, *::after { box-sizing: border-box; }
+  html, body {
+    margin: 0;
+    padding: 0;
+    width: 100vw;
+    height: 100vh;
+    overflow: hidden;
+    background: transparent;
+    pointer-events: none;
+    user-select: none;
+    -webkit-user-select: none;
+    font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Helvetica Neue", sans-serif;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  #shapes, #cards {
+    position: fixed;
+    inset: 0;
+    width: 100vw;
+    height: 100vh;
+    pointer-events: none;
+  }
+
+  #shapes { overflow: visible; }
+
+  /* Smooth state-driven enter / visible / exit transitions */
+  .svg-item {
+    opacity: 0;
+    transform-box: fill-box;
+    transform-origin: center;
+    transform: scale(0.96);
+    transition:
+      opacity 360ms cubic-bezier(0.16, 1, 0.3, 1),
+      transform 420ms cubic-bezier(0.16, 1, 0.3, 1);
+  }
+
+  .svg-item.visible {
+    opacity: 1;
+    transform: scale(1);
+  }
+
+  .svg-item.exiting {
+    opacity: 0;
+    transform: scale(0.985);
+    transition:
+      opacity 320ms ease-out,
+      transform 320ms ease-out;
+  }
+
+  .stroke-draw {
+    stroke-dashoffset: var(--dash-len, 0);
+    transition: stroke-dashoffset 480ms cubic-bezier(0.16, 1, 0.3, 1);
+  }
+
+  .svg-item.visible .stroke-draw {
+    stroke-dashoffset: 0;
+  }
+
+  .hud-item {
+    opacity: 0;
+    transform: translateY(5px) scale(0.96);
+    transition:
+      opacity 320ms cubic-bezier(0.16, 1, 0.3, 1),
+      transform 360ms cubic-bezier(0.16, 1, 0.3, 1);
+  }
+
+  .hud-item.visible {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+
+  .hud-item.exiting {
+    opacity: 0;
+    transform: translateY(2px) scale(0.98);
+    transition:
+      opacity 300ms ease-out,
+      transform 300ms ease-out;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .svg-item, .hud-item {
+      opacity: 1;
+      transform: none;
+      transition: opacity 180ms ease-out;
+    }
+    .svg-item.exiting, .hud-item.exiting {
+      opacity: 0;
+      transform: none;
+    }
+    .stroke-draw {
+      stroke-dashoffset: 0;
+      transition: none;
+    }
+  }
+
+  /* Native translucent glass chip for labels and standalone written callouts */
+  .chip {
+    position: fixed;
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    max-width: 280px;
+    padding: 5px 11px 5px 9px;
+    border-radius: 9px;
+    background: linear-gradient(
+      180deg,
+      rgba(34, 38, 48, 0.78) 0%,
+      rgba(18, 20, 26, 0.84) 100%
+    );
+    backdrop-filter: blur(18px) saturate(160%);
+    -webkit-backdrop-filter: blur(18px) saturate(160%);
+    border: 1px solid rgba(255, 255, 255, 0.16);
+    box-shadow:
+      0 10px 26px rgba(0, 0, 0, 0.42),
+      0 2px 6px rgba(0, 0, 0, 0.24),
+      0 0 18px color-mix(in srgb, var(--accent, #38BDF8) 24%, transparent),
+      inset 0 1px 0 rgba(255, 255, 255, 0.22);
+    color: rgba(248, 250, 252, 0.96);
+    font-size: 12.5px;
+    font-weight: 500;
+    line-height: 1.32;
+    letter-spacing: -0.01em;
+    white-space: normal;
+    word-break: break-word;
+  }
+
+  .chip-dot {
+    flex: 0 0 auto;
+    width: 6px;
+    height: 6px;
+    border-radius: 999px;
+    background: var(--accent, #38BDF8);
+    box-shadow:
+      0 0 8px var(--accent, #38BDF8),
+      0 0 2px rgba(255, 255, 255, 0.6);
+  }
+
+  /* Translucent glass note card (no left accent stripe, native macOS HUD feel) */
+  .note-card {
+    position: fixed;
+    min-width: 172px;
+    max-width: 320px;
+    padding: 10px 13px 11px 13px;
+    border-radius: 12px;
+    background: linear-gradient(
+      180deg,
+      rgba(34, 38, 48, 0.80) 0%,
+      rgba(17, 19, 25, 0.88) 100%
+    );
+    backdrop-filter: blur(22px) saturate(170%);
+    -webkit-backdrop-filter: blur(22px) saturate(170%);
+    border: 1px solid rgba(255, 255, 255, 0.15);
+    box-shadow:
+      0 14px 36px rgba(0, 0, 0, 0.46),
+      0 2px 8px rgba(0, 0, 0, 0.28),
+      0 0 24px color-mix(in srgb, var(--accent, #38BDF8) 18%, transparent),
+      inset 0 1px 0 rgba(255, 255, 255, 0.22);
+    color: rgba(248, 250, 252, 0.95);
+    overflow: hidden;
+  }
+
+  .note-header {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    margin-bottom: 5px;
+    font-size: 10.5px;
+    font-weight: 500;
+    letter-spacing: 0.02em;
+    color: rgba(226, 232, 240, 0.62);
+  }
+
+  .note-dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 999px;
+    background: var(--accent, #38BDF8);
+    box-shadow: 0 0 8px var(--accent, #38BDF8);
+  }
+
+  .note-body {
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+    font-size: 12.5px;
+    font-weight: 400;
+    line-height: 1.44;
+    color: rgba(248, 250, 252, 0.94);
+    word-break: break-word;
+  }
+
+  .note-line { margin: 0; }
+
+  .note-bullet {
+    display: flex;
+    align-items: baseline;
+    gap: 7px;
+  }
+
+  .note-bullet-dot {
+    flex: 0 0 auto;
+    width: 4.5px;
+    height: 4.5px;
+    border-radius: 999px;
+    background: var(--accent, #38BDF8);
+    opacity: 0.9;
+    transform: translateY(-1px);
+  }
+
+  /* Glassy numbered step badge */
+  .step-badge {
+    position: fixed;
+    width: 26px;
+    height: 26px;
+    border-radius: 999px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    background: linear-gradient(
+      180deg,
+      rgba(38, 42, 54, 0.86) 0%,
+      rgba(18, 20, 28, 0.92) 100%
+    );
+    backdrop-filter: blur(14px);
+    -webkit-backdrop-filter: blur(14px);
+    border: 1.5px solid var(--accent, #38BDF8);
+    box-shadow:
+      0 6px 18px rgba(0, 0, 0, 0.42),
+      0 0 14px color-mix(in srgb, var(--accent, #38BDF8) 38%, transparent),
+      inset 0 1px 0 rgba(255, 255, 255, 0.25);
+    color: rgba(248, 250, 252, 0.98);
+    font-size: 12px;
+    font-weight: 600;
+    line-height: 1;
+    font-variant-numeric: tabular-nums;
+  }
+</style>
+</head>
+<body>
+  <svg id="shapes" xmlns="http://www.w3.org/2000/svg" aria-hidden="true"></svg>
+  <div id="cards" aria-hidden="true"></div>
+
+<script>
+(() => {
+  const SVG_NS = 'http://www.w3.org/2000/svg';
+  const svg = document.getElementById('shapes');
+  const cards = document.getElementById('cards');
+  const rendered = new Map(); // id -> { item, group, domNodes, fadeTimer, exitTimer, exiting }
+  let lastGeneration = 0;
+
+  function ensureDefs() {
+    if (svg.querySelector('#zana-defs')) return;
+    const defs = svgEl('defs', { id: 'zana-defs' });
+
+    const softGlow = svgEl('filter', {
+      id: 'zana-glow', x: '-40%', y: '-40%', width: '180%', height: '180%',
+    });
+    softGlow.appendChild(svgEl('feGaussianBlur', { stdDeviation: '6.5' }));
+    defs.appendChild(softGlow);
+
+    const fineGlow = svgEl('filter', {
+      id: 'zana-fine-glow', x: '-35%', y: '-35%', width: '170%', height: '170%',
+    });
+    fineGlow.appendChild(svgEl('feGaussianBlur', { stdDeviation: '3.2' }));
+    defs.appendChild(fineGlow);
+
+    const glassSheen = svgEl('linearGradient', {
+      id: 'zana-sheen', x1: '0%', y1: '0%', x2: '0%', y2: '100%',
+    });
+    glassSheen.appendChild(svgEl('stop', { offset: '0%', 'stop-color': '#FFFFFF', 'stop-opacity': '0.14' }));
+    glassSheen.appendChild(svgEl('stop', { offset: '42%', 'stop-color': '#FFFFFF', 'stop-opacity': '0.02' }));
+    glassSheen.appendChild(svgEl('stop', { offset: '100%', 'stop-color': '#FFFFFF', 'stop-opacity': '0.0' }));
+    defs.appendChild(glassSheen);
+
+    svg.appendChild(defs);
+  }
+
+  function svgEl(tag, attrs = {}) {
+    const el = document.createElementNS(SVG_NS, tag);
+    for (const [k, v] of Object.entries(attrs)) {
+      if (v !== undefined && v !== null) el.setAttribute(k, String(v));
+    }
+    return el;
+  }
+
+  function clamp(v, lo, hi) {
+    return Math.max(lo, Math.min(hi, v));
+  }
+
+  function edgePoint(rect, targetX, targetY) {
+    const cx = rect.left + rect.width / 2;
+    const cy = rect.top + rect.height / 2;
+    const dx = targetX - cx;
+    const dy = targetY - cy;
+    if (Math.abs(dx) < 0.01 && Math.abs(dy) < 0.01) return { x: cx, y: cy };
+    const hw = Math.max(1, rect.width / 2);
+    const hh = Math.max(1, rect.height / 2);
+    const scale = 1 / Math.max(Math.abs(dx) / hw, Math.abs(dy) / hh);
+    return { x: cx + dx * scale, y: cy + dy * scale };
+  }
+
+  function createChip(text, color) {
+    const chip = document.createElement('div');
+    chip.className = 'hud-item chip';
+    chip.style.setProperty('--accent', color);
+
+    const dot = document.createElement('span');
+    dot.className = 'chip-dot';
+
+    const label = document.createElement('span');
+    label.textContent = text;
+
+    chip.appendChild(dot);
+    chip.appendChild(label);
+    return chip;
+  }
+
+  function placeClamped(el, x, y, W, H, centerX = false, centerY = false) {
+    el.style.left = '0px';
+    el.style.top = '0px';
+    el.style.visibility = 'hidden';
+    cards.appendChild(el);
+    const rect = el.getBoundingClientRect();
+    const rawLeft = centerX ? x - rect.width / 2 : x;
+    const rawTop = centerY ? y - rect.height / 2 : y;
+    const left = clamp(rawLeft, 12, Math.max(12, W - rect.width - 12));
+    const top = clamp(rawTop, 36, Math.max(36, H - rect.height - 12));
+    el.style.left = `${Math.round(left)}px`;
+    el.style.top = `${Math.round(top)}px`;
+    el.style.visibility = 'visible';
+    return { left, top, width: rect.width, height: rect.height };
+  }
+
+  // Anchor shape labels snugly (6px gap): prefer right above the shape, then right below,
+  // then right/left beside so the chip stays visually attached to what it describes.
+  function placeShapeLabel(text, color, box, W, H, domNodes) {
+    if (!text) return;
+    const chip = createChip(text, color);
+    chip.style.visibility = 'hidden';
+    cards.appendChild(chip);
+    const pr = chip.getBoundingClientRect();
+    const gap = 6;
+
+    let x;
+    let y;
+    if (box.top - gap - pr.height >= 36) {
+      x = box.cx - pr.width / 2;
+      y = box.top - gap - pr.height;
+    } else if (box.bottom + gap + pr.height <= H - 12) {
+      x = box.cx - pr.width / 2;
+      y = box.bottom + gap;
+    } else if (box.right + gap + pr.width <= W - 12) {
+      x = box.right + gap;
+      y = box.cy - pr.height / 2;
+    } else {
+      x = box.left - gap - pr.width;
+      y = box.cy - pr.height / 2;
+    }
+
+    chip.style.left = `${Math.round(clamp(x, 12, Math.max(12, W - pr.width - 12)))}px`;
+    chip.style.top = `${Math.round(clamp(y, 36, Math.max(36, H - pr.height - 12)))}px`;
+    chip.style.visibility = 'visible';
+    domNodes.push(chip);
+  }
+
+  function addLuminousStroke(group, makeShape, color, width, dashLen) {
+    // 1. Soft atmospheric bloom
+    const bloom = makeShape({
+      fill: 'none',
+      stroke: color,
+      'stroke-width': width + 5.5,
+      'stroke-opacity': 0.28,
+      'stroke-linecap': 'round',
+      'stroke-linejoin': 'round',
+      filter: 'url(#zana-glow)',
+    });
+    // 2. Subtle dark contrast cushion for crisp legibility on bright white windows
+    const cushion = makeShape({
+      fill: 'none',
+      stroke: '#000000',
+      'stroke-width': width + 1.8,
+      'stroke-opacity': 0.20,
+      'stroke-linecap': 'round',
+      'stroke-linejoin': 'round',
+    });
+    // 3. Single crisp luminous stroke (solid on both light and dark surfaces)
+    const ink = makeShape({
+      fill: 'none',
+      stroke: color,
+      'stroke-width': width,
+      'stroke-opacity': 0.96,
+      'stroke-linecap': 'round',
+      'stroke-linejoin': 'round',
+    });
+
+    for (const node of [bloom, cushion, ink]) {
+      if (dashLen > 0) {
+        node.setAttribute('stroke-dasharray', `${dashLen}`);
+        node.style.setProperty('--dash-len', `${dashLen}`);
+        node.classList.add('stroke-draw');
+      }
+      group.appendChild(node);
+    }
+  }
+
+  function buildEntry(item, W, H, immediate = false) {
+    const color = item.color || '#38BDF8';
+    const group = svgEl('g', { class: immediate ? 'svg-item visible' : 'svg-item' });
+    const domNodes = [];
+
+    if (item.shape === 'circle') {
+      const cx = item.x * W;
+      const cy = item.y * H;
+      let rx;
+      let ry;
+      if (item.w && item.h) {
+        rx = Math.max(18, (item.w * W) / 2 + 8);
+        ry = Math.max(16, (item.h * H) / 2 + 7);
+      } else {
+        const r = Math.max(18, (item.radius || 0.038) * Math.min(W, H));
+        rx = r;
+        ry = r;
+      }
+      // Subtle translucent tinted glass fill + top specular sheen inside the circle
+      group.appendChild(svgEl('ellipse', {
+        cx, cy, rx, ry, fill: color, 'fill-opacity': 0.07,
+      }));
+      group.appendChild(svgEl('ellipse', {
+        cx, cy, rx, ry, fill: 'url(#zana-sheen)',
+      }));
+      const d = `M ${cx} ${cy - ry} A ${rx} ${ry} 0 1 1 ${cx - 0.01} ${cy - ry} Z`;
+      const perim = Math.round(Math.PI * (3 * (rx + ry) - Math.sqrt((3 * rx + ry) * (rx + 3 * ry)))) + 16;
+      addLuminousStroke(group, (a) => svgEl('path', { d, ...a }), color, 2.3, immediate ? 0 : perim);
+      placeShapeLabel(item.text, color, {
+        left: cx - rx, right: cx + rx, top: cy - ry, bottom: cy + ry, cx, cy,
+      }, W, H, domNodes);
+    } else if (item.shape === 'box' || item.shape === 'highlight') {
+      const pad = item.anchored ? 5 : 0;
+      const x = clamp(item.x * W - pad, 4, W - 16);
+      const y = clamp(item.y * H - pad, 4, H - 16);
+      const w = clamp((item.w || 0.14) * W + pad * 2, 20, W - x - 4);
+      const h = clamp((item.h || 0.06) * H + pad * 2, 20, H - y - 4);
+      const rx = Math.min(12, w / 3, h / 3);
+      const fillOpacity = item.shape === 'highlight' ? 0.18 : 0.07;
+
+      // Frosted tinted glass interior + specular gradient sheen
+      group.appendChild(svgEl('rect', {
+        x, y, width: w, height: h, rx, ry: rx,
+        fill: color, 'fill-opacity': fillOpacity,
+      }));
+      group.appendChild(svgEl('rect', {
+        x, y, width: w, height: h, rx, ry: rx,
+        fill: 'url(#zana-sheen)',
+      }));
+
+      const perim = Math.round(2 * (w + h)) + 16;
+      addLuminousStroke(
+        group,
+        (a) => svgEl('rect', { x, y, width: w, height: h, rx, ry: rx, ...a }),
+        color,
+        item.shape === 'highlight' ? 1.8 : 2.2,
+        immediate ? 0 : perim,
+      );
+      placeShapeLabel(item.text, color, {
+        left: x, right: x + w, top: y, bottom: y + h, cx: x + w / 2, cy: y + h / 2,
+      }, W, H, domNodes);
+    } else if (item.shape === 'arrow') {
+      let x1 = item.x * W;
+      let y1 = item.y * H;
+      const x2 = (item.x2 ?? item.x) * W;
+      const y2 = (item.y2 ?? item.y) * H;
+      let dx = x2 - x1;
+      let dy = y2 - y1;
+      let dist = Math.hypot(dx, dy);
+      if (dist < 4) {
+        x1 = clamp(x2 + (x2 > W * 0.5 ? -72 : 72), 20, W - 20);
+        y1 = clamp(y2 + (y2 > H * 0.5 ? -56 : 56), 44, H - 20);
+        dx = x2 - x1;
+        dy = y2 - y1;
+        dist = Math.hypot(dx, dy);
+      }
+      // Subtle refined arc on longer arrows, clean straight line when close
+      let cx = (x1 + x2) / 2;
+      let cy = (y1 + y2) / 2;
+      if (dist > 95) {
+        const bend = Math.min(22, dist * 0.09);
+        cx += (-dy / dist) * bend;
+        cy += (dx / dist) * bend;
+      }
+      const angle = Math.atan2(y2 - cy, x2 - cx);
+      // Trim the shaft 2px short of tip so the chevron meets cleanly at the exact point
+      const tipX = x2;
+      const tipY = y2;
+      const shaftEndX = tipX - 2 * Math.cos(angle);
+      const shaftEndY = tipY - 2 * Math.sin(angle);
+      const d = `M ${x1} ${y1} Q ${cx} ${cy} ${shaftEndX} ${shaftEndY}`;
+      addLuminousStroke(group, (a) => svgEl('path', { d, ...a }), color, 2.5, immediate ? 0 : Math.round(dist * 1.15) + 18);
+
+      // Clean, sleek open-chevron arrowhead with subtle glow
+      const headLen = 11.5;
+      const spread = 0.52;
+      const lx = tipX - headLen * Math.cos(angle - spread);
+      const ly = tipY - headLen * Math.sin(angle - spread);
+      const rx = tipX - headLen * Math.cos(angle + spread);
+      const ry = tipY - headLen * Math.sin(angle + spread);
+      const headD = `M ${lx} ${ly} L ${tipX} ${tipY} L ${rx} ${ry}`;
+      addLuminousStroke(group, (a) => svgEl('path', { d: headD, ...a }), color, 2.5, 0);
+
+      if (item.text) {
+        const chip = createChip(item.text, color);
+        chip.style.visibility = 'hidden';
+        cards.appendChild(chip);
+        const pr = chip.getBoundingClientRect();
+        const tailAngle = Math.atan2(y1 - cy, x1 - cx);
+        const ux = Math.cos(tailAngle);
+        const uy = Math.sin(tailAngle);
+        // Push the chip cleanly past the arrow tail so the shaft starts right at its edge.
+        const reach = Math.hypot(ux * (pr.width / 2), uy * (pr.height / 2)) + 8;
+        const left = clamp(x1 + ux * reach - pr.width / 2, 12, Math.max(12, W - pr.width - 12));
+        const top = clamp(y1 + uy * reach - pr.height / 2, 36, Math.max(36, H - pr.height - 12));
+        chip.style.left = `${Math.round(left)}px`;
+        chip.style.top = `${Math.round(top)}px`;
+        chip.style.visibility = 'visible';
+        domNodes.push(chip);
+      }
+    } else if (item.shape === 'step') {
+      const cx = clamp(item.x * W, 22, W - 22);
+      const cy = clamp(item.y * H, 42, H - 22);
+      const badge = document.createElement('div');
+      badge.className = 'hud-item step-badge';
+      badge.style.setProperty('--accent', color);
+      badge.textContent = String(item.step || 1);
+      placeClamped(badge, cx, cy, W, H, true, true);
+      domNodes.push(badge);
+      placeShapeLabel(item.text, color, {
+        left: cx - 13, right: cx + 13, top: cy - 13, bottom: cy + 13, cx, cy,
+      }, W, H, domNodes);
+    } else if (item.shape === 'write') {
+      const chip = createChip(item.text || '', color);
+      placeClamped(chip, item.x * W, item.y * H, W, H, true, true);
+      domNodes.push(chip);
+    } else if (item.shape === 'note') {
+      const card = document.createElement('div');
+      card.className = 'hud-item note-card';
+      card.style.setProperty('--accent', color);
+
+      const header = document.createElement('div');
+      header.className = 'note-header';
+      const dot = document.createElement('span');
+      dot.className = 'note-dot';
+      const title = document.createElement('span');
+      title.textContent = 'Zana';
+      header.appendChild(dot);
+      header.appendChild(title);
+      card.appendChild(header);
+
+      const body = document.createElement('div');
+      body.className = 'note-body';
+      const rawLines = String(item.text || '').split('\n');
+      for (const rawLine of rawLines) {
+        const line = rawLine.trim();
+        if (!line) continue;
+        if (/^[-*•]\s+/.test(line)) {
+          const row = document.createElement('div');
+          row.className = 'note-bullet';
+          const bdot = document.createElement('span');
+          bdot.className = 'note-bullet-dot';
+          const span = document.createElement('span');
+          span.textContent = line.replace(/^[-*•]\s+/, '');
+          row.appendChild(bdot);
+          row.appendChild(span);
+          body.appendChild(row);
+        } else {
+          const p = document.createElement('p');
+          p.className = 'note-line';
+          p.textContent = line;
+          body.appendChild(p);
+        }
+      }
+      card.appendChild(body);
+
+      const placed = placeClamped(card, item.x * W, item.y * H, W, H, false, false);
+      domNodes.push(card);
+
+      if (item.anchored && item.x2 != null && item.y2 != null) {
+        const tx = item.x2 * W;
+        const ty = item.y2 * H;
+        const from = edgePoint(placed, tx, ty);
+        if (Math.hypot(tx - from.x, ty - from.y) > 12) {
+          group.appendChild(svgEl('line', {
+            x1: from.x, y1: from.y, x2: tx, y2: ty,
+            stroke: color, 'stroke-width': 1.5, 'stroke-opacity': 0.72,
+            'stroke-dasharray': '4 4', 'stroke-linecap': 'round',
+          }));
+          group.appendChild(svgEl('circle', {
+            cx: tx, cy: ty, r: 7.5, fill: color, 'fill-opacity': 0.24,
+          }));
+          group.appendChild(svgEl('circle', {
+            cx: tx, cy: ty, r: 3.5, fill: color,
+            stroke: 'rgba(255,255,255,0.88)', 'stroke-width': 1.25,
+          }));
+        }
+      }
+    }
+
+    if (immediate) {
+      for (const node of domNodes) node.classList.add('visible');
+    }
+    svg.appendChild(group);
+    return { group, domNodes };
+  }
+
+  function startFadeOut(entry, removeAfterMs = 340) {
+    if (entry.exiting) return;
+    entry.exiting = true;
+    clearTimeout(entry.fadeTimer);
+    entry.group.classList.remove('visible');
+    entry.group.classList.add('exiting');
+    for (const node of entry.domNodes) {
+      node.classList.remove('visible');
+      node.classList.add('exiting');
+    }
+    entry.exitTimer = setTimeout(() => {
+      entry.group.remove();
+      for (const node of entry.domNodes) node.remove();
+      rendered.delete(entry.item.id);
+    }, removeAfterMs);
+  }
+
+  function scheduleExpiryFade(entry) {
+    clearTimeout(entry.fadeTimer);
+    if (entry.exiting) return;
+    const remaining = Math.max(0, entry.item._expiresAt - performance.now());
+    const fadeDelay = Math.max(0, remaining - 460);
+    entry.fadeTimer = setTimeout(() => startFadeOut(entry, 420), fadeDelay);
+  }
+
+  function render(payload) {
+    if (!payload || typeof payload !== 'object') return;
+    const gen = Number(payload.generation || 0);
+    if (gen < lastGeneration) return;
+    lastGeneration = gen;
+
+    const W = window.innerWidth || 1440;
+    const H = window.innerHeight || 900;
+    svg.setAttribute('viewBox', `0 0 ${W} ${H}`);
+    ensureDefs();
+
+    const now = performance.now();
+    const items = Array.isArray(payload.items)
+      ? payload.items.map((item) => ({ ...item, _expiresAt: now + Math.max(0, Number(item.ttl_ms || 0)) }))
+      : [];
+    const incomingIds = new Set(items.map((i) => i.id));
+
+    // Smoothly fade out any items removed by clear / replace / expiry.
+    for (const [id, entry] of rendered.entries()) {
+      if (!incomingIds.has(id)) {
+        startFadeOut(entry, 340);
+      }
+    }
+
+    // Mount only genuinely new items so concurrent shapes never interrupt each other's animation.
+    const freshlyMounted = [];
+    for (const item of items) {
+      const existing = rendered.get(item.id);
+      if (existing && !existing.exiting) {
+        existing.item._expiresAt = item._expiresAt;
+        scheduleExpiryFade(existing);
+        continue;
+      }
+      if (existing) {
+        clearTimeout(existing.exitTimer);
+        existing.group.remove();
+        for (const node of existing.domNodes) node.remove();
+        rendered.delete(item.id);
+      }
+      const { group, domNodes } = buildEntry(item, W, H, false);
+      const entry = { item, group, domNodes, fadeTimer: null, exitTimer: null, exiting: false };
+      rendered.set(item.id, entry);
+      scheduleExpiryFade(entry);
+      freshlyMounted.push(entry);
+    }
+
+    if (freshlyMounted.length) {
+      // Double rAF guarantees initial CSS state is committed before transitioning to .visible.
+      requestAnimationFrame(() => {
+        requestAnimationFrame(() => {
+          for (const entry of freshlyMounted) {
+            if (entry.exiting) continue;
+            entry.group.classList.add('visible');
+            for (const node of entry.domNodes) node.classList.add('visible');
+          }
+        });
+      });
+    }
+  }
+
+  window.addEventListener('resize', () => {
+    const W = window.innerWidth || 1440;
+    const H = window.innerHeight || 900;
+    svg.setAttribute('viewBox', `0 0 ${W} ${H}`);
+    ensureDefs();
+    for (const entry of rendered.values()) {
+      if (entry.exiting) continue;
+      entry.group.remove();
+      for (const node of entry.domNodes) node.remove();
+      const { group, domNodes } = buildEntry(entry.item, W, H, true);
+      entry.group = group;
+      entry.domNodes = domNodes;
+      scheduleExpiryFade(entry);
+    }
+  });
+
+  // Expose a read-only preview hook for local visual verification harnesses.
+  window.__zanaOverlayRender = render;
+
+  const tauri = window.__TAURI__;
+  if (tauri && tauri.event && typeof tauri.event.listen === 'function') {
+    Promise.resolve(tauri.event.listen('voicebot-overlay-update', (event) => render(event.payload)))
+      .then(() => {
+        if (tauri.core && typeof tauri.core.invoke === 'function') {
+          return tauri.core.invoke('voicebot_overlay_snapshot').then(render).catch(() => {});
+        }
+      })
+      .catch(() => {});
+  }
+})();
+</script>
+</body>
+</html>
