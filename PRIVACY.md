@@ -76,6 +76,34 @@ suffix is removed first) and a fixed User-Agent. It sends no API key, prompt,
 transcript or audio. A partly typed `author/model` name can be sent if typing
 pauses for 320 ms.
 
+### Background memory pass
+
+When a conversation starts, Voicebot sends the transcript lines written since its
+last pass, mostly from earlier conversations, to the same chat model you selected
+in Preferences > Model, and asks it to keep only durable facts: preferences,
+corrections, decisions, project facts, and open loops. The request also includes
+the facts already stored in `memories.md` and a few current settings (the
+assistant's name, wake word, voice, chat model name, and whether the terminal
+tool is on), so the model can skip known facts and drop outdated ones. This text
+is sent when a conversation starts even if you say nothing that needs a reply.
+
+The model's answer is stored locally in `memories.md`, and later conversations
+can bring those facts up through recall. The file keeps at most 16,000
+characters; past that, the oldest facts are dropped.
+
+The pass is bounded and skipped when little is new: it needs at least 60 unread
+transcript lines, reads at most 1,200 lines or 24,000 characters per pass, and
+catches up on a large backlog over several conversations. Lines the transcript
+retention window removes first are never read, and speech the voice print did not
+match or could not check is left out. The pass keeps its cursor in
+`.memory-cursor` and writes one line per run to `logs/memory-pass.log`. If the
+model call fails, the cursor does not move and the same lines are retried when
+the next conversation starts.
+
+Clear Transcript does not remove facts already stored in `memories.md`; a pass
+running while you clear stores nothing. Use Preferences > Data & Privacy >
+Remove All Zana Data, or delete `memories.md`, to clear what the pass has stored.
+
 ## Local files and downloads
 
 Voicebot stores its files in `~/Library/Application Support/Zana/voicebot/`.
@@ -91,6 +119,8 @@ keeps at most 20 MB, each terminal job log keeps at most 5 MB, and prompt histor
 keeps the 20 newest prompt backups. Transcript search reads bounded chunks off the
 agent event loop; age pruning removes only dated transcript lines, while Clear
 Transcript removes all local transcript text and resets its unread marker.
+`memories.md` and `.memory-cursor` hold what the background memory pass distilled
+and how far it has read; `logs/memory-pass.log` keeps at most 1 MB.
 
 The complete macOS write inventory is:
 

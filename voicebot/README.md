@@ -41,6 +41,8 @@ Everything per-user lives in the Voicebot folder,
 | `config.json` | Terminal switch, wake word, transcript retention and chat model, written by Zana |
 | `mcp.json` | MCP servers, Claude Desktop format |
 | `transcript.md` | Transcript of everything heard and said; dated lines older than the configured retention window are pruned at conversation start |
+| `memories.md` | Durable facts the background memory pass distilled from the transcript; recall reads them, and Voicebot is told to use them without reading them out |
+| `.memory-cursor` | How far the background memory pass has read `transcript.md` |
 | `logs/` | `debug.jsonl` (most recent 20 MB for the Debug window), plus each process's log |
 | `fillers/` | Cached thinking-sound audio and its manifest |
 | `venv/`, `voices/` | The Python environment and VibeVoice voices |
@@ -84,6 +86,12 @@ OPENROUTER_API_KEY=... OPENROUTER_MODEL=...   # only used when Preferences > Mod
   30 days by default, prunes older lines when a conversation starts, and has a
   Clear Transcript action that is safe to use while Voicebot is running. Chat
   compaction does not extend or shorten this local retention window.
+- **Memory**: when a conversation starts, a background pass sends the transcript
+  lines it has not read yet to the chat model in Preferences and keeps only
+  durable facts in `memories.md`; recall brings the relevant ones up later, and
+  Voicebot is told to use them without reading them out. The pass needs at least
+  60 new lines, reads at most 1,200 lines or 24,000 characters per run, and
+  catches up on a large backlog over several conversations. `logs/memory-pass.log` records one line per run.
 - **Voice print**: say "set up my voice print" and talk for about ten seconds;
   from then on Voicebot only answers your voice (SpeechBrain ECAPA, run locally;
   only a 192-number voice signature is saved, never audio). Other voices still

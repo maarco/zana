@@ -67,6 +67,7 @@ from livekit.agents import (
 from livekit.agents.voice import room_io
 from livekit.agents.voice.agent_session import SessionConnectOptions
 from livekit.plugins import openai, silero
+from memory_pass import run as run_memory_pass
 from orb_state import OrbState
 from prompt_guidance import (
     assemble_instructions,
@@ -1162,6 +1163,39 @@ class Voicebot(Agent):
               text=briefing[:400])
         return briefing
 
+    async def memory_pass(self) -> None:
+        """Distil durable facts from the transcript into memories.md, using the model picked in Preferences.
+
+        Runs when a conversation starts and mostly reads the ones before it: LiveKit cancels whatever is still
+        running when a conversation ends, so a model call started there never finishes. It builds its own model
+        client because errors on `self.session.llm` are spoken aloud. The pass keeps its own cursor, so a backlog
+        is caught up over several conversations; recall.py reads what it writes.
+        """
+        async def ask(system: str, user: str) -> str:
+            ctx = llm.ChatContext.empty()
+            ctx.add_message(role="system", content=system)
+            ctx.add_message(role="user", content=user)
+            reply = ""
+            async with make_llm().chat(chat_ctx=ctx) as stream:
+                async for chunk in stream:
+                    if chunk.delta and chunk.delta.content:
+                        reply += chunk.delta.content
+            return reply
+        config = read_json("config.json")
+        settings = {
+            "name": self.name,
+            "wake word": self.wake_word or "none",
+            "voice": config.get("voice") or "",
+            "chat model": (config.get("llm") or {}).get("model") or "",
+            "terminal tool": "on" if self.terminal else "off",
+        }
+        try:
+            result = await run_memory_pass(ask, HOME, settings)
+        except Exception as exc:  # noqa: BLE001 - the pass is a bonus; the next conversation tries again
+            debug("error", source="memory-pass", error=str(exc)[:300])
+            return
+        debug("memory-pass", **result)
+
     async def compact(self) -> None:
         """Summarize all but the last few turns with the chat model and move the summary into the instructions
         (one system message; a made-up assistant turn holding it led the model to write tool calls as text).
@@ -1233,7 +1267,7 @@ class Voicebot(Agent):
             about: What to remember about, like "how the user wants replies to sound" or "the zana release".
         """
         briefing = await self.recall_for(about, "tool")
-        return (briefing or "Nothing stored bears on that.") + SAY
+        return (RECALLED + briefing if briefing else "Nothing stored bears on that.") + SAY
 
     @function_tool()
     async def search_conversations(self, context: RunContext, words: str) -> str:
@@ -2248,6 +2282,8 @@ async def entrypoint(ctx: agents.JobContext):
         publish("sleep", asleep=True, wake_word=agent.wake_word)
     asyncio.create_task(agent.refresh_fillers())
     agent.watch = asyncio.create_task(agent.watch_updates())
+    # Never awaited, so nothing waits on it; the attribute keeps the task from being garbage collected.
+    agent.remembering = asyncio.create_task(agent.memory_pass())
 
 
 if __name__ == "__main__":
