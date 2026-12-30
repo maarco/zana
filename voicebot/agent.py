@@ -824,10 +824,10 @@ class Voicebot(Agent):
     async def memory_pass(self) -> None:
         """Distil durable facts from the transcript into memories.md, using the model picked in Preferences.
 
-        Runs when a conversation ends (never during one), so it cannot compete with a reply. It builds its own
-        model client rather than reusing `self.session.llm`, because the session is already closing when this
-        runs. The pass keeps its own cursor, so a backlog is caught up over several conversations; recall.py
-        reads what it writes.
+        Runs when a conversation starts and mostly reads the ones before it: LiveKit cancels whatever is still
+        running when a conversation ends, so a model call started there never finishes. It builds its own model
+        client because errors on `self.session.llm` are spoken aloud. The pass keeps its own cursor, so a backlog
+        is caught up over several conversations; recall.py reads what it writes.
         """
         async def ask(system: str, user: str) -> str:
             ctx = llm.ChatContext.empty()
@@ -1525,18 +1525,9 @@ async def entrypoint(ctx: agents.JobContext):
         await agent.jobs.cleanup()
         remove_conversation_screenshot(HOME, agent.conversation_id)
 
-    async def start_memory_pass():
-        """Kick off the background memory pass after the drain, without making anyone wait on it."""
-        await cleanup_conversation()
-        asyncio.create_task(agent.memory_pass())
-
     # Shutdown and session close both await this one drain, so neither returns before the files are gone.
     cleanup_conversation = shared_once(drain_conversation)
     ctx.add_shutdown_callback(cleanup_conversation)
-    # The background memory pass starts only after the drain, and is never awaited: quitting Zana must not wait
-    # on a model call. It reads only the transcript lines written since its own cursor, so a pass cut short by
-    # quitting simply leaves those lines for the next conversation.
-    ctx.add_shutdown_callback(start_memory_pass)
     await agent.load_mcp()
 
     # With a voice print set up, only that voice interrupts (maybe_barge_in): the built-in rule, where any speech
@@ -1692,6 +1683,8 @@ async def entrypoint(ctx: agents.JobContext):
         publish("sleep", asleep=True, wake_word=agent.wake_word)
     asyncio.create_task(agent.refresh_fillers())
     agent.watch = asyncio.create_task(agent.watch_updates())
+    # Never awaited, so nothing waits on it; the attribute keeps the task from being garbage collected.
+    agent.remembering = asyncio.create_task(agent.memory_pass())
 
 
 if __name__ == "__main__":

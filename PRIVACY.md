@@ -55,19 +55,20 @@ model endpoint in Preferences > Model.
 
 ### Background memory pass
 
-When a conversation ends, Voicebot sends the transcript lines written since its
-last pass to the same chat model you selected in Preferences > Model, and asks it
-to keep only durable facts: preferences, corrections, decisions, project facts,
-and open loops. The model's answer is stored locally in `memories.md`, and later
+When a conversation starts, Voicebot sends the transcript lines written since its
+last pass, mostly from earlier conversations, to the same chat model you selected
+in Preferences > Model, and asks it to keep only durable facts: preferences,
+corrections, decisions, project facts, and open loops. The model's answer is stored locally in `memories.md`, and later
 conversations can bring those facts up through recall. This means transcript
-text is sent to your model provider at the end of a conversation as well as
-during it, even if you said nothing that needed a reply.
+text is sent to your model provider when a conversation starts as well as during
+it, even if you say nothing that needs a reply.
 
 The pass is bounded and skipped when little is new: it needs at least 60 unread
-transcript lines, reads at most 1,200 lines per pass, and catches up on a large
-backlog over several conversations. It keeps its cursor in `.memory-cursor` and
-writes one line per run to `logs/memory-pass.log`. If the model call fails, the
-cursor does not move and the same lines are retried after the next conversation.
+transcript lines, reads at most 1,200 lines or 24,000 characters per pass, and
+catches up on a large backlog over several conversations. It keeps its cursor in
+`.memory-cursor` and writes one line per run to `logs/memory-pass.log`. If the model call fails, the
+cursor does not move and the same lines are retried when the next conversation
+starts. Clear Transcript does not remove facts already stored in `memories.md`.
 Use Preferences > Data & Privacy > Remove All Zana Data, or delete `memories.md`,
 to clear what the pass has stored.
 

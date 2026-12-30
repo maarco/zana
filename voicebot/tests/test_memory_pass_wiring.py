@@ -1,8 +1,7 @@
-"""The background memory pass must stay wired to conversation end, and must never be awaited by shutdown.
+"""The background memory pass must start with a conversation, not at its end.
 
-Standard library only (reads agent.py; run in CI). Without this, the pass could be dropped from the entrypoint
-and `memories.md` would silently stop growing while recall kept reading an ever-staler file. The second test
-guards the opposite mistake: a model call inside the drain would make quitting Zana wait on the network.
+Standard library only (reads agent.py; run in CI). LiveKit cancels every task still running once the shutdown
+callbacks return, so a pass started there dies mid-call, and one awaited there makes quitting wait on the network.
 """
 import ast
 import os
@@ -18,20 +17,16 @@ def entrypoint():
 
 
 class MemoryPassWiringTest(unittest.TestCase):
-    def test_a_conversation_end_kicks_off_the_memory_pass(self):
-        entry = entrypoint()
-        body = ast.unparse(entry)
-        self.assertIn("start_memory_pass", body, "conversation end must start the background memory pass")
-        self.assertIn("ctx.add_shutdown_callback(start_memory_pass)", body)
+    def test_a_conversation_start_kicks_off_the_memory_pass(self):
+        body = ast.unparse(entrypoint())
+        self.assertIn("agent.remembering = asyncio.create_task(agent.memory_pass())", body)
+        self.assertLess(body.index("await session.start("), body.index("agent.memory_pass()"))
 
-    def test_the_memory_pass_is_not_awaited(self):
-        entry = entrypoint()
-        awaited = [n for n in ast.walk(entry)
-                   if isinstance(n, ast.Await) and "memory_pass" in ast.unparse(n)]
-        self.assertEqual(awaited, [], "shutdown must not wait on the memory pass model call")
-        created = [ast.unparse(n) for n in ast.walk(entry)
-                   if isinstance(n, ast.Call) and ast.unparse(n.func).endswith("create_task")]
-        self.assertIn("asyncio.create_task(agent.memory_pass())", created)
+    def test_the_memory_pass_is_neither_awaited_nor_left_to_shutdown(self):
+        for node in ast.walk(entrypoint()):
+            if isinstance(node, ast.Await) or (isinstance(node, ast.Call)
+                                               and ast.unparse(node.func) == "ctx.add_shutdown_callback"):
+                self.assertNotIn("memory_pass", ast.unparse(node))
 
     def test_shutdown_and_close_await_the_same_drain(self):
         body = ast.unparse(entrypoint())

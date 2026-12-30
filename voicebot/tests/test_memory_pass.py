@@ -1,5 +1,6 @@
 """The background memory pass: cursor handling, the prompt contract, and reconciliation with settings."""
 import asyncio
+import datetime
 import os
 import sys
 import tempfile
@@ -7,6 +8,7 @@ import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(__file__)))
 
+from listening import Transcript  # noqa: E402
 from memory_pass import (  # noqa: E402
     build_prompt,
     merge,
@@ -42,38 +44,53 @@ class MemoryPassTest(unittest.TestCase):
             return reply
         return ask
 
-    def test_cursor_starts_at_zero_and_round_trips(self):
-        self.assertEqual(read_cursor(self.home), 0)
-        write_cursor(self.home, 42)
-        self.assertEqual(read_cursor(self.home), 42)
+    def add(self, text):
+        with open(os.path.join(self.home, "transcript.md"), "a", encoding="utf-8") as f:
+            f.write(text + "\n")
 
-    def test_unreadable_cursor_is_zero(self):
-        with open(os.path.join(self.home, ".memory-cursor"), "w") as f:
-            f.write("not a number")
-        self.assertEqual(read_cursor(self.home), 0)
+    def read_everything(self):
+        write_cursor(self.home, pending(self.home)[2])
+        self.assertEqual(pending(self.home)[1], 0)
+
+    def test_cursor_starts_empty_and_round_trips(self):
+        self.assertEqual(read_cursor(self.home), "")
+        write_cursor(self.home, "abc")
+        self.assertEqual(read_cursor(self.home), "abc")
 
     def test_pending_returns_only_new_lines(self):
         write_transcript(self.home, 10)
-        first = os.path.getsize(os.path.join(self.home, "transcript.md"))
-        write_cursor(self.home, first)
-        with open(os.path.join(self.home, "transcript.md"), "a", encoding="utf-8") as f:
-            f.write("[2026-12-29 11:00:00] User: the new line\n")
-        text, count, start, end = pending(self.home)
-        self.assertEqual(count, 1)
-        self.assertIn("the new line", text)
-        self.assertEqual(start, first)
-        self.assertEqual(end, os.path.getsize(os.path.join(self.home, "transcript.md")))
+        self.read_everything()
+        self.add("[2026-12-29 11:00:00] User: the new line")
+        text, count, *_ = pending(self.home)
+        self.assertEqual((count, "the new line" in text), (1, True))
 
-    def test_cursor_past_a_pruned_transcript_starts_over(self):
+    def test_retention_pruning_neither_skips_nor_repeats_lines(self):
+        self.add("[2026-01-01 10:00:00] User: ancient")
+        self.add("[2026-12-28 10:00:00] User: already read")
+        self.read_everything()
+        self.add("[2026-12-29 11:00:00] User: unread")
+        Transcript(self.home).prune_old(30, now=datetime.datetime(2026, 12, 30))
+        self.assertEqual(pending(self.home)[0], "[2026-12-29 11:00:00] User: unread\n")
+
+    def test_cleared_transcript_starts_over_even_after_it_outgrows_the_old_one(self):
         write_transcript(self.home, 5)
-        write_cursor(self.home, 10_000)  # the retention window pruned the file under the cursor
-        text, count, _start, _end = pending(self.home)
-        self.assertEqual(count, 5)
-        self.assertIn("line 0", text)
+        self.read_everything()
+        Transcript(self.home).clear()
+        for n in range(20):
+            self.add(f"[2026-12-30 10:00:{n:02d}] User: after the clear {n}")
+        self.assertEqual(pending(self.home)[1], 20)
+
+    def test_pending_is_bounded_by_characters_and_always_advances(self):
+        self.add("x" * 500)
+        self.add("second")
+        text, count, cursor, _unread = pending(self.home, max_chars=100)
+        self.assertEqual((len(text), count), (100, 1))
+        write_cursor(self.home, cursor)
+        self.assertEqual(pending(self.home, max_chars=100)[0], "second\n")
 
     def test_pending_is_bounded(self):
         write_transcript(self.home, 50)
-        _text, count, _start, _end = pending(self.home, max_lines=10)
+        _text, count, *_ = pending(self.home, max_lines=10)
         self.assertEqual(count, 10)
 
     def test_too_few_lines_skips_without_calling_the_model(self):
@@ -83,7 +100,14 @@ class MemoryPassTest(unittest.TestCase):
         self.assertFalse(result["ran"])
         self.assertEqual(result["reason"], "too-few-lines")
         self.assertEqual(seen, [])
-        self.assertEqual(read_cursor(self.home), 0)
+        self.assertEqual(read_cursor(self.home), "")
+
+    def test_long_lines_do_not_stall_the_pass_below_the_minimum(self):
+        for n in range(70):
+            self.add(f"[2026-12-30 10:00:00] User: {n} " + "x" * 1000)
+        result = asyncio.run(run(self.ask_with("NOTHING"), self.home))
+        self.assertTrue(result["ran"])
+        self.assertLess(result["lines"], 60)
 
     def test_failed_model_does_not_advance_the_cursor(self):
         write_transcript(self.home, 80)
@@ -94,7 +118,7 @@ class MemoryPassTest(unittest.TestCase):
         result = asyncio.run(run(broken, self.home, min_new_lines=1))
         self.assertFalse(result["ran"])
         self.assertEqual(result["reason"], "model-failed")
-        self.assertEqual(read_cursor(self.home), 0)
+        self.assertEqual(read_cursor(self.home), "")
 
     def test_successful_pass_writes_memories_and_advances_the_cursor(self):
         write_transcript(self.home, 80)
@@ -106,7 +130,7 @@ class MemoryPassTest(unittest.TestCase):
         stored = read_memories_text(self.home)
         self.assertIn("Prefers short replies.", stored)
         self.assertIn("Ships on Fridays.", stored)
-        self.assertEqual(read_cursor(self.home), os.path.getsize(os.path.join(self.home, "transcript.md")))
+        self.assertEqual(pending(self.home)[1], 0)
         self.assertIn("You are the memory pass", seen[0][0])
 
     def test_prompt_carries_settings_and_existing_memories(self):
@@ -121,6 +145,11 @@ class MemoryPassTest(unittest.TestCase):
     def test_prompt_tells_the_model_settings_win(self):
         system, _user = build_prompt("", "x", {})
         self.assertIn("current settings are the truth", system.lower())
+
+    def test_prompt_teaches_the_reply_format_the_parser_reads(self):
+        system, _user = build_prompt("", "x", {})
+        for marker in ('starting with "- "', 'starting with "! "', "NOTHING"):
+            self.assertIn(marker, system)
 
     def test_parse_separates_new_facts_from_removals(self):
         new, removed = parse_reply("Sure.\n- likes tea\n! your name is Carter\n- likes tea\nNOTHING else")
@@ -161,7 +190,7 @@ class MemoryPassTest(unittest.TestCase):
         self.assertTrue(result["ran"])
         self.assertEqual(result["kept"], 0)
         self.assertEqual(read_memories_text(self.home), "")
-        self.assertGreater(read_cursor(self.home), 0)
+        self.assertEqual(pending(self.home)[1], 0)
 
 
 if __name__ == "__main__":

@@ -18,6 +18,7 @@ ROOT = Path(__file__).resolve().parents[2]
 LIVEKIT_KEY = "ci-key"
 LIVEKIT_SECRET = "ci-secret"
 EXPECTED_REPLY = "loopback voicebot smoke passed"
+EXPECTED_MEMORY = "Prefers loopback tests."
 
 
 class FakeOpenAIHandler(BaseHTTPRequestHandler):
@@ -52,7 +53,9 @@ class FakeOpenAIHandler(BaseHTTPRequestHandler):
             self.counts["chat"] = self.counts.get("chat", 0) + 1
             request = json.loads(body or b"{}")
             if request.get("stream"):
-                self._stream_chat()
+                memory_pass = "You are the memory pass" in json.dumps(request.get("messages", []))
+                self._stream_chat((f"- {EXPECTED_MEMORY}",) if memory_pass else
+                                  ("loopback ", "voicebot ", "smoke passed"))
             else:
                 response = {
                     "id": "chatcmpl-zana-loopback",
@@ -78,13 +81,13 @@ class FakeOpenAIHandler(BaseHTTPRequestHandler):
             return
         self._send(404, "text/plain", b"not found")
 
-    def _stream_chat(self) -> None:
+    def _stream_chat(self, contents: tuple[str, ...]) -> None:
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream")
         self.send_header("Cache-Control", "no-cache")
         self.send_header("Connection", "close")
         self.end_headers()
-        for content in ("loopback ", "voicebot ", "smoke passed"):
+        for content in contents:
             chunk = {
                 "id": "chatcmpl-zana-loopback",
                 "object": "chat.completion.chunk",
@@ -179,6 +182,9 @@ def run() -> None:
             "terminal": False,
             "wake_word": "hey voicebot",
         }))
+        # An earlier conversation, long enough for the background memory pass to read.
+        now = time.strftime("%Y-%m-%d %H:%M:%S")
+        (home / "transcript.md").write_text("".join(f"[{now}] User: earlier line {n}\n" for n in range(80)))
         logs = temp_root / "logs"
         logs.mkdir()
         fake_url = f"http://127.0.0.1:{fake_port}/v1"
@@ -233,6 +239,9 @@ def run() -> None:
             raise RuntimeError(f"agent-mode probe failed with exit {probe.returncode}")
         if counts.get("chat", 0) < 1 or counts.get("speech", 0) < 1:
             raise RuntimeError(f"fake model was not exercised: {counts}")
+        _wait_for_log(home / "memories.md", EXPECTED_MEMORY)
+        if not (home / ".memory-cursor").read_text().strip():
+            raise RuntimeError("the memory pass did not advance its cursor")
         if livekit_process.poll() is not None or agent_process.poll() is not None:
             raise RuntimeError("LiveKit or the agent exited before the probe completed")
         print(f"loopback Voicebot e2e passed: {counts}")
