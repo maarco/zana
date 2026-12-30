@@ -28,7 +28,7 @@ MAX_MEMORY_CHARS = 16000  # the oldest facts are dropped past this; recall.py re
 MAX_LOG_BYTES = 1024 * 1024
 TIMEOUT = 60.0  # seconds; nobody is waiting on this
 
-# Speech the voice print did not match (a guest, a TV) must not become a lasting fact about the user.
+# Speech the voice print did not match or could not check (a guest, a TV) must not become a lasting fact about the user.
 OTHER_VOICE = re.compile(r"\[[^\]]*\] Other: ")
 
 ROLE = f"""You are the memory pass of a voice assistant. You read a conversation transcript and keep only \

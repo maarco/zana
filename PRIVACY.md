@@ -95,7 +95,7 @@ The pass is bounded and skipped when little is new: it needs at least 60 unread
 transcript lines, reads at most 1,200 lines or 24,000 characters per pass, and
 catches up on a large backlog over several conversations. Lines the transcript
 retention window removes first are never read, and speech the voice print did not
-match is left out. The pass keeps its cursor in
+match or could not check is left out. The pass keeps its cursor in
 `.memory-cursor` and writes one line per run to `logs/memory-pass.log`. If the
 model call fails, the cursor does not move and the same lines are retried when
 the next conversation starts.
