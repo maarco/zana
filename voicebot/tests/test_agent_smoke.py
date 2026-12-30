@@ -30,6 +30,13 @@ class AgentSmokeTest(unittest.TestCase):
 
         start.assert_not_called()
 
+    def test_auto_screenshot_stays_off_when_the_config_key_is_missing(self):
+        with patch.dict(os.environ, {"VOICEBOT_TEST_MODE": "1"}), \
+                patch("threading.Thread.start"):
+            agent = Voicebot({"fillers": {"on": False}}, lambda _attributes: None)
+
+        self.assertFalse(agent.auto_screenshot)
+
     def test_timed_out_screenshot_capture_removes_the_file_it_writes_late(self):
         conv_id = "0123456789abcdef0123456789abcdef"
         with patch.dict(os.environ, {"VOICEBOT_TEST_MODE": "1"}), \
