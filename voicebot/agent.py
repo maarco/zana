@@ -917,7 +917,7 @@ class Voicebot(Agent):
             about: What to remember about, like "how the user wants replies to sound" or "the zana release".
         """
         briefing = await self.recall_for(about, "tool")
-        return (briefing or "Nothing stored bears on that.") + SAY
+        return (RECALLED + briefing if briefing else "Nothing stored bears on that.") + SAY
 
     @function_tool()
     async def search_conversations(self, context: RunContext, words: str) -> str:

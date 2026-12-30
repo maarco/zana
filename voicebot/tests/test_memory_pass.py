@@ -156,6 +156,32 @@ class MemoryPassTest(unittest.TestCase):
         self.assertEqual(new, ["likes tea"])
         self.assertEqual(removed, ["your name is Carter"])
 
+    def test_transcript_cleared_during_the_pass_stores_nothing(self):
+        write_transcript(self.home, 80)
+
+        async def ask(_system, _user):
+            Transcript(self.home).clear()
+            return "- from the cleared text"
+
+        self.assertEqual(asyncio.run(run(ask, self.home))["reason"], "transcript-cleared")
+        self.assertEqual((read_memories_text(self.home), read_cursor(self.home)), ("", ""))
+
+    def test_overlapping_passes_keep_each_others_facts(self):
+        write_transcript(self.home, 80)
+
+        async def ask(_system, _user):
+            await run(self.ask_with("- from the other pass"), self.home)
+            return "- from this pass"
+
+        asyncio.run(run(ask, self.home))
+        stored = read_memories_text(self.home)
+        self.assertIn("from the other pass", stored)
+        self.assertIn("from this pass", stored)
+
+    def test_parse_accepts_other_bullets_and_caps_removals(self):
+        self.assertEqual(parse_reply("* likes tea\n\u2022 likes jazz")[0], ["likes tea", "likes jazz"])
+        self.assertEqual(len(parse_reply("\n".join(f"! fact {n}" for n in range(50)))[1]), 6)
+
     def test_parse_caps_new_facts(self):
         new, _removed = parse_reply("\n".join(f"- fact {n}" for n in range(20)))
         self.assertEqual(len(new), 6)
