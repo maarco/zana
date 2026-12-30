@@ -56,7 +56,7 @@ fn require_apple_silicon(arch: &str) -> Result<(), &'static str> {
 /// Files the bundle ships (tauri.conf.json bundle.resources maps the same list).
 /// tool_guidance.md is app-owned; Python reads it from this code directory and
 /// never copies it into the user's editable system_prompt.md.
-pub const CODE_FILES: [&str; 20] = [
+pub const CODE_FILES: [&str; 21] = [
     "agent.py",
     "voice_server.py",
     "generation_health.py",
@@ -66,6 +66,7 @@ pub const CODE_FILES: [&str; 20] = [
     "listening.py",
     "jobs.py",
     "recall.py",
+    "memory_pass.py",
     "retention.py",
     "fillers.py",
     "orb_state.py",
