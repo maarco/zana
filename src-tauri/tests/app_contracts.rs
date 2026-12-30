@@ -757,13 +757,14 @@ fn voicebot_preferences_commands_and_bundle_stay_wired() {
     // Every file the supervisor needs ships in the bundle.
     assert_eq!(
         Zana_app::voicebot::CODE_FILES.len(),
-        20,
+        21,
         "the Voicebot bundle file list must include all runtime files"
     );
     for file in [
         "agent.py",
         "prompt_guidance.py",
         "recall.py",
+        "memory_pass.py",
         "tool_guidance.md",
         "voice_server.py",
         "generation_health.py",
